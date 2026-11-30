@@ -1,0 +1,805 @@
+#!/usr/bin/env python
+"""DSH skill `zotero-meta-calibrate` 的确定性 IO 工具（stdlib-only）。
+
+子命令：
+  export    导出结构化快照（默认最近 24h；--all 全库），含 citekey、PDF 首页文本、可疑提示
+  precheck  抓取 Crossref/OpenAlex/arXiv，产出「确定性差异提示」（只指路，不判定）
+  apply     把审核通过的提案写回 Zotero（版本锁、citekey 保护、写后校验与回滚日志）
+  revert    按 applied-*.json 回滚
+
+约定：citekey 永不修改；不改 extra/tags/relations/citationKey；绝不清空字段。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import zc_bbt  # noqa: E402
+import zc_patch  # noqa: E402
+import zc_pdf  # noqa: E402
+import zc_sources  # noqa: E402
+import zc_zotero as zz  # noqa: E402
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+
+NON_REGULAR = {"attachment", "note", "annotation"}
+PREPRINT_HINT = re.compile(r"arxiv|ssrn|biorxiv|medrxiv|research\s*square|chemrxiv|preprint", re.I)
+CJK_SURNAMES = frozenset(
+    "lu wang zhou zhang liu chen huang li hu fu shi guo yang guan luo tang deng cao xie xue "
+    "wu xu sun ma zhu he gao lin yu zheng fan peng jiang shen han feng dong cheng cai pan yuan "
+    "wei su ye song ren ding yao qiu qin meng long duan hou jin pang zhao qian chu jia xia zhong".split()
+)
+CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
+# 提案的 decision 取值：keep 表示「核对后无需改动」，apply 只写 update。
+DECISIONS = {"update", "keep"}
+
+
+# ---------- 通用 ----------
+
+def now_stamp() -> str:
+    """秒级时间戳 + 毫秒尾数，避免同一秒内多次写回互相覆盖日志。"""
+    t = time.time()
+    return time.strftime("%Y%m%d-%H%M%S", time.localtime(t)) + f"{int(t * 1000) % 1000:03d}"
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def load_json(path: Path) -> Any:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def dump_json(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def csv_set(raw: str | None) -> set[str]:
+    return {x.strip() for x in (raw or "").split(",") if x.strip()}
+
+
+def parse_added(raw: str) -> datetime | None:
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+# ---------- 可疑提示（启发式，只做筛选） ----------
+
+def swapped_name_warnings(data: dict) -> list[str]:
+    out = []
+    for i, c in enumerate(data.get("creators") or [], 1):
+        first = (c.get("firstName") or "").strip()
+        last = (c.get("lastName") or "").strip()
+        if not first or not last or c.get("name"):
+            continue
+        if first.lower() in CJK_SURNAMES and re.search(r"[-\s]", last):
+            out.append(f"第 {i} 位疑似姓/名颠倒（firstName={first}，lastName={last}）")
+    return out
+
+
+def suspect_reasons(data: dict) -> list[str]:
+    r: list[str] = []
+    t = data.get("itemType", "")
+    title = (data.get("title") or "").strip()
+    creators = data.get("creators") or []
+    pub = data.get("publicationTitle") or ""
+    url = data.get("url") or ""
+    doi = zc_sources.extract_doi(data)
+    if not creators:
+        r.append("无作者")
+    if t in ("journalArticle", "conferencePaper", "preprint") and not doi:
+        r.append("缺少 DOI")
+    if not data.get("date"):
+        r.append("缺少日期")
+    if t == "journalArticle" and not pub:
+        r.append("缺少期刊名")
+    if (t == "journalArticle" and PREPRINT_HINT.search(pub)) or (PREPRINT_HINT.search(url) and t == "journalArticle"):
+        r.append("期刊文章疑似预印本")
+    if t == "preprint" and doi and not doi.lower().startswith("10.48550/"):
+        r.append("预印本带非 arXiv DOI，可能已有正式版")
+    if t == "journalArticle" and not (data.get("pages") or "").strip():
+        r.append("缺少页码")
+    if len(title) > 20 and title == title.upper() and re.search(r"[A-Z]{4,}\s", title):
+        r.append("标题全大写")
+    if any((c.get("firstName") or "").strip() and not (c.get("lastName") or "").strip() for c in creators):
+        r.append("作者姓名拆分异常（有名无姓）")
+    r.extend(swapped_name_warnings(data))
+    if re.search(r"^\s*DOI:\s*\S+", data.get("extra") or "", re.M | re.I) and not (data.get("DOI") or "").strip():
+        r.append("DOI 写在 Extra 而非 DOI 字段")
+    return r
+
+
+# ---------- export ----------
+
+def pick_pdf(children: list[dict]) -> dict | None:
+    pdfs = []
+    for ch in children:
+        d = ch.get("data", {})
+        if d.get("itemType") != "attachment":
+            continue
+        if d.get("linkMode") not in ("imported_file", "imported_url", "linked_file"):
+            continue
+        ct = (d.get("contentType") or "").lower()
+        path = d.get("path") or d.get("filename") or ""
+        if ct == "application/pdf" or path.lower().endswith(".pdf"):
+            pdfs.append(ch)
+    if not pdfs:
+        return None
+    main = [p for p in pdfs if not re.search(r"supplement|supporting|appendix|\bSI\b",
+                                             (p["data"].get("title") or "") + (p["data"].get("filename") or ""), re.I)]
+    return (main or pdfs)[0]
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    scope = "all" if args.all else ("selected" if (args.citekeys or args.keys) else f"added_within_{args.hours}h")
+    if args.types:
+        scope += f";types={args.types}"
+    if args.limit:
+        scope += f";limit={args.limit}"
+    bbt = zc_bbt.Bbt()
+    bbt_ok = bbt.available()
+    with zz.ZoteroLocal() as z:
+        server_id = z.ping()
+        items, library_version = z.top_items()
+        items = [it for it in items if (it.get("data") or {}).get("itemType") not in NON_REGULAR]
+        total = len(items)
+
+        if args.types:
+            want = csv_set(args.types)
+            items = [it for it in items if (it.get("data") or {}).get("itemType") in want]
+        if args.citekeys or args.keys:
+            want_ck = csv_set(args.citekeys)
+            want_k = {k.upper() for k in csv_set(args.keys)}
+            if want_ck and not bbt_ok:
+                print("  ! BBT 不可用：--citekeys 无法解析 citekey（结果会为空）；请改用 --keys 或启用 Better BibTeX")
+            ck_map = bbt.citation_keys([it["key"] for it in items]) if want_ck and bbt_ok else {}
+            for it in items:
+                it["_bbt_ck"] = ck_map.get(it["key"], "")
+            if want_ck:
+                items = [it for it in items if it["_bbt_ck"] in want_ck]
+            if want_k:
+                items = [it for it in items if it["key"].upper() in want_k]
+
+        select_scope = bool(args.all or args.citekeys or args.keys)
+        if not select_scope and args.hours is not None:
+            since = datetime.now(timezone.utc) - timedelta(hours=args.hours)
+            kept = []
+            for it in items:
+                added = parse_added((it.get("data") or {}).get("dateAdded") or "")
+                if added and added >= since:
+                    kept.append(it)
+            print(f"  时间窗口：最近 {args.hours} 小时新增 → {len(kept)}/{len(items)} 条")
+            items = kept
+        if args.limit:
+            items = items[: args.limit]
+        if (args.citekeys or args.keys) and not items:
+            print("✘ 选中的条目为 0：检查 --citekeys/--keys 拼写，以及 BBT/citationKey 是否可用")
+            return 1
+
+        keys = [it["key"] for it in items]
+        ck_map = bbt.citation_keys(keys) if (bbt_ok and keys) else {}
+        col_map: dict[str, str] = {}
+        try:
+            for c in z.collections():
+                col_map[c["key"]] = (c.get("data") or {}).get("name", "")
+        except zz.ZoteroError:
+            pass
+
+        pdf_ok = 0
+        pdf_attempts = 0
+        for i, it in enumerate(items, 1):
+            data = it.get("data") or {}
+            it["citekey"] = ck_map.get(it["key"], data.get("citationKey") or "")
+            it["suspect_reasons"] = suspect_reasons(data)
+            it["collections"] = [col_map.get(k, k) for k in (data.get("collections") or [])]
+            if args.no_pdf:
+                continue
+            pdf_attempts += 1
+            try:
+                pdf = pick_pdf(z.children(it["key"]))
+            except zz.ZoteroError as e:
+                it["pdf_error"] = str(e)
+                continue
+            if not pdf:
+                continue
+            try:
+                path = zz.file_url_to_path(z.file_url(pdf["key"]))
+            except (zz.ZoteroError, ValueError) as e:
+                it["pdf_error"] = str(e)
+                continue
+            it["pdf"] = {"path": path, "attachmentKey": pdf["key"]}
+            if Path(path).exists():
+                try:
+                    it["pdf_text"] = zc_pdf.first_pages_text(path, n_pages=args.pdf_pages, max_chars=args.pdf_chars)
+                    pdf_ok += 1
+                except (OSError, RuntimeError) as e:
+                    it["pdf_error"] = str(e)
+            if i % 25 == 0 or i == len(items):
+                print(f"  PDF 处理 {i}/{len(items)}")
+        for it in items:
+            it.pop("_bbt_ck", None)
+
+    meta = {
+        "exported_at": now_iso(),
+        "server_id": server_id,
+        "library_version": library_version,
+        "zotero_base": zz.DEFAULT_BASE_URL,
+        "bbt_available": bbt_ok,
+        "count": len(items),
+        "library_total": total,
+        "scope": scope,
+        "pdf_scanned": pdf_attempts,
+        "pdf_text_ok": pdf_ok,
+    }
+    dump_json(out_dir / "snapshot.json", {"meta": meta, "items": items})
+    dump_index(out_dir / "index.md", meta, items)
+    print(f"\n已导出 {len(items)} 条（全库 {total}）→ {out_dir / 'snapshot.json'}")
+    print(f"  PDF 首页文本：{pdf_ok}/{pdf_attempts}")
+    suspicious = [it for it in items if it["suspect_reasons"]]
+    if suspicious:
+        print(f"  启发式可疑 {len(suspicious)} 条：" + ", ".join(f"{it['citekey'] or it['key']}({'/'.join(it['suspect_reasons'])})" for it in suspicious[:20]))
+    return 0
+
+
+def dump_index(path: Path, meta: dict, items: list[dict]) -> None:
+    lines = [
+        f"# Zotero 导出索引（{meta['exported_at']}）",
+        "",
+        f"- 范围：{meta['scope']}；条目 {meta['count']}（全库 {meta['library_total']}）；库版本 {meta['library_version']}",
+        f"- PDF 首页文本：{meta['pdf_text_ok']}/{meta['pdf_scanned']}",
+        "",
+        "| citekey | key | 年 | 第一作者 | 标题 | DOI | PDF | 可疑 |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for it in items:
+        d = it.get("data") or {}
+        creators = d.get("creators") or []
+        first = ""
+        if creators:
+            c = creators[0]
+            first = c.get("name") or f"{c.get('lastName', '')}, {c.get('firstName', '')}".strip(", ")
+        title = (d.get("title") or "").replace("|", "\\|")[:80]
+        year = (d.get("date") or "")[:4]
+        doi = (d.get("DOI") or "").replace("|", "\\|")
+        pdf = "✓" if it.get("pdf_text") else ("path" if it.get("pdf") else "")
+        susp = "；".join(it.get("suspect_reasons") or [])
+        lines.append(
+            f"| {it.get('citekey', '')} | {it['key']} | {year} | {first} | {title} | {doi} | {pdf} | {susp} |"
+        )
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+# ---------- precheck ----------
+
+def cmd_precheck(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run).expanduser().resolve()
+    snap = load_json(run_dir / "snapshot.json")
+    items = snap["items"]
+    if args.only:
+        want = csv_set(args.only)
+        items = [it for it in items if it.get("citekey") in want or it.get("key") in want or it.get("key", "").upper() in {w.upper() for w in want}]
+    if args.limit:
+        items = items[: args.limit]
+
+    if not items:
+        print("✘ 没有匹配的条目（快照为空，或 --only/--limit 未命中）")
+        return 1
+
+    results: list[dict] = []
+    done = 0
+
+    def work(it: dict) -> dict:
+        return zc_sources.precheck_item(it, want_arxiv=not args.no_arxiv)
+
+    with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as ex:
+        futs = {ex.submit(work, it): it for it in items}
+        for fut in as_completed(futs):
+            it = futs[fut]
+            done += 1
+            try:
+                results.append(fut.result())
+            except Exception as e:  # noqa: BLE001
+                results.append({"key": it.get("key"), "citekey": it.get("citekey", ""), "error": f"{type(e).__name__}: {e}", "hints": []})
+            if done % 20 == 0:
+                print(f"  预检 {done}/{len(items)}")
+
+    order = {it["key"]: i for i, it in enumerate(items)}
+    results.sort(key=lambda r: order.get(r.get("key"), 10 ** 9))
+    flagged = [r for r in results if r.get("hints")]
+    warns = [r for r in results if any(h.get("severity") != "info" for h in r.get("hints", []))]
+    out = Path(args.out).expanduser().resolve() if args.out else run_dir
+    dump_json(out / "evidence.json", {"meta": {"generated_at": now_iso(), "count": len(results), "flagged": len(flagged), "warn": len(warns)}, "items": results})
+    print(f"\n预检完成：{len(results)} 条，{len(warns)} 条有告警级差异（{len(flagged)} 条含提示）→ {out / 'evidence.json'}")
+    for r in warns[:40]:
+        notes = "；".join(h["note"] for h in r["hints"] if h.get("severity") != "info")[:220]
+        print(f"  - {r.get('citekey') or r.get('key')}: {notes}")
+    if len(warns) > 40:
+        print(f"  …（其余 {len(warns) - 40} 条见 evidence.json）")
+    if len(flagged) > len(warns):
+        print(f"  另有 {len(flagged) - len(warns)} 条仅有 info 级提示（中间名首字母等，一般无需改写）")
+    errors = [r for r in results if r.get("error")]
+    if errors and len(errors) == len(results):
+        print(f"✘ 全部 {len(errors)} 条预检失败（网络或来源不可用）：{errors[0]['error']}")
+        return 1
+    return 0
+
+
+# ---------- 提案读取/校验 ----------
+
+def load_proposals(path: Path) -> list[dict]:
+    path = Path(path).expanduser().resolve()
+    if path.is_dir():
+        proposals: list[dict] = []
+        for f in sorted(path.glob("*.json")):
+            obj = load_json(f)
+            if isinstance(obj, list):
+                proposals.extend(obj)
+            elif isinstance(obj, dict):
+                proposals.append(obj)
+        return proposals
+    obj = load_json(path)
+    if isinstance(obj, list):
+        return obj
+    if isinstance(obj, dict) and "items" in obj:
+        return list(obj["items"])
+    if isinstance(obj, dict):
+        return [obj]
+    raise SystemExit(f"无法解析提案文件：{path}")
+
+
+def select_proposals(proposals: list[dict], *, only: set[str], skip: set[str], min_confidence: str, fields: set[str]) -> list[dict]:
+    rank = CONFIDENCE_RANK.get(min_confidence, 0)
+    out = []
+    kept = 0
+    for p in proposals:
+        key = (p.get("key") or "").strip()
+        ck = (p.get("citekey") or "").strip()
+        if not key:
+            print(f"  ! 跳过缺少 key 的提案：{str(p)[:80]}")
+            continue
+        if (only and key not in only and ck not in only) or (key in skip or ck in skip):
+            continue
+        raw_decision = p.get("decision")
+        if raw_decision is None:
+            decision = "update"
+        elif isinstance(raw_decision, str):
+            decision = raw_decision.strip().lower()
+        else:
+            decision = None
+        if decision not in DECISIONS:
+            print(f"  ! 跳过 decision 非法的提案（{ck or key}）：{raw_decision!r}，应为 update/keep")
+            continue
+        if decision != "update":
+            kept += 1
+            continue
+        raw_conf = p.get("confidence")
+        conf = raw_conf.strip().lower() if isinstance(raw_conf, str) else ""
+        if CONFIDENCE_RANK.get(conf, 0) < rank:
+            continue
+        if fields and not (set((p.get("fields") or {})) & fields or ("creators" in fields and p.get("creators") is not None)):
+            continue
+        out.append(p)
+    if kept:
+        print(f"  · decision=keep 的提案 {kept} 条，无需写回（已确认无需改动）")
+    return out
+
+
+# ---------- apply ----------
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run).expanduser().resolve() if args.run else None
+    snapshot_map: dict[str, dict] = {}
+    if run_dir:
+        snap = load_json(run_dir / "snapshot.json")
+        snapshot_map = {it["key"]: it for it in snap["items"]}
+        library_version = snap.get("meta", {}).get("library_version")
+    else:
+        library_version = None
+
+    proposals = select_proposals(
+        load_proposals(Path(args.proposals)), only=csv_set(args.only), skip=csv_set(args.skip),
+        min_confidence=args.min_confidence, fields=csv_set(args.fields),
+    )
+    if not proposals:
+        print("没有可用的提案。")
+        return 0
+
+    keys = [p["key"] for p in proposals]
+    with zz.ZoteroLocal() as z:
+        current_items = z.items_by_keys(keys)
+        current = {it["key"]: it for it in current_items}
+        bbt = zc_bbt.Bbt()
+        bbt_ok = bbt.available()
+        bbt_pre = bbt.citation_keys(keys) if bbt_ok else {}
+
+        def api_ck(items_by_key: dict[str, dict]) -> dict[str, str]:
+            """Zotero 条目自带的 citationKey（BBT 不可用时的 citekey 兜底来源）。"""
+            return {k: ((it.get("data") or {}).get("citationKey") or "").strip()
+                    for k, it in items_by_key.items()}
+
+        api_pre = api_ck(current)
+        pre_ck = {k: (bbt_pre.get(k) or api_pre.get(k, "")) for k in keys}
+        citekey_source = "BBT" if bbt_ok else ("Zotero citationKey 字段" if any(pre_ck.values()) else "无（无法校验）")
+
+        diffs: list[dict] = []
+        skipped: list[str] = []
+        for p in proposals:
+            key = p["key"]
+            cur = current.get(key)
+            if not cur:
+                skipped.append(f"{key}: 条目不存在（可能在 Zotero 中被删除）")
+                continue
+            pv = p.get("version")
+            if not isinstance(pv, int):
+                skipped.append(f"{key}: 提案缺少整数 version（必须从导出快照复制；不允许省略）")
+                continue
+            if snapshot_map:
+                snap_item = snapshot_map.get(key)
+                if snap_item is None:
+                    skipped.append(f"{key}: 不在本次导出快照内，请检查提案与导出批次是否对应")
+                    continue
+                snap_version = snap_item.get("version")
+                if isinstance(snap_version, int) and snap_version != pv:
+                    skipped.append(f"{key}: 提案 version {pv} 与快照 {snap_version} 不符，请从快照复制")
+                    continue
+            cur_ck = pre_ck.get(key, "")
+            if p.get("citekey") and cur_ck and p["citekey"] != cur_ck:
+                skipped.append(f"{key}: citekey 与提案不符（提案 {p['citekey']}，现在 {cur_ck}）")
+                continue
+            snap_ck = (snapshot_map.get(key) or {}).get("citekey", "")
+            if snap_ck and cur_ck and snap_ck != cur_ck:
+                skipped.append(f"{key}: 导出后 citekey 变化（{snap_ck} → {cur_ck}），请重新导出")
+                continue
+            version = cur.get("version")
+            if pv != version:
+                skipped.append(f"{key}: 条目在导出后被修改（version {pv} → {version}），请重新导出后校准")
+                continue
+            try:
+                patch, changes, warnings = zc_patch.build_patch(
+                    cur.get("data") or {}, {**p, "version": version},
+                    allow_type_change=args.allow_type_change, allowed_fields=csv_set(args.fields) or None,
+                )
+            except zc_patch.ProposalError as e:
+                skipped.append(f"{key}: 提案无效：{e}")
+                continue
+            if not changes:
+                continue
+            if not p.get("evidence") and not p.get("notes"):
+                warnings.append("提案缺少 evidence/notes（无来源可追溯）：按 §0 硬约束应先补证据再写回")
+            diffs.append({"proposal": p, "patch": patch, "changes": changes, "warnings": warnings,
+                          "citekey": cur_ck or p.get("citekey", ""), "old": cur.get("data") or {}})
+
+        if skipped:
+            print("跳过的提案：")
+            for s in skipped:
+                print(f"  ! {s}")
+        if not diffs:
+            print("没有需要写回的变更。")
+            return 0
+
+        print(f"\n可写回：{len(diffs)} 条")
+        for d in diffs:
+            print(f"  - {d['citekey'] or d['patch']['key']} [{d['proposal'].get('confidence', '')}]: " + "；".join(d["changes"]))
+            for w in d["warnings"]:
+                print(f"      ! {w}")
+
+        if args.dry_run:
+            print("\n[dry-run] 将提交的写请求：")
+            print(json.dumps([d["patch"] for d in diffs], ensure_ascii=False, indent=1))
+            if not bbt_ok:
+                extra = "，已改用 Zotero citationKey 字段兜底" if any(pre_ck.values()) else "，且条目无 citationKey 字段"
+                print(f"\n注：BBT 不可用{extra}；已跳过 BBT 渲染校验（见 §7）。")
+            unverified = [d for d in diffs if not pre_ck.get(d["patch"]["key"])]
+            if unverified:
+                print("  ! 以下条目写前取不到 citekey，写后也无法校验："
+                      + ", ".join(d["citekey"] or d["patch"]["key"] for d in unverified))
+            return 0
+
+        if not args.yes:
+            ans = input(f"\n即将修改 Zotero 中 {len(diffs)} 个条目（citekey/extra/tags 不会动）。继续？[y/N] ").strip().lower()
+            if ans not in ("y", "yes"):
+                print("已取消。")
+                return 0
+
+        out_dir = Path(args.out).expanduser().resolve() if args.out else (run_dir or Path.cwd())
+        out_dir.mkdir(parents=True, exist_ok=True)
+        log_path = out_dir / f"applied-{now_stamp()}.json"
+        log: dict[str, Any] = {
+            "applied_at": now_iso(),
+            "run": str(run_dir) if run_dir else "",
+            "proposals": str(Path(args.proposals).expanduser().resolve()),
+            "library_version_before": library_version,
+            "bbt_available": bbt_ok,
+            "citekey_source": citekey_source,
+            "status": "pending",
+            "results": {"success": {}, "unchanged": {}, "failed": {}},
+            "citekey_changed": {},
+            "field_issues": {},
+            "render_issues": {},
+            "versions_after": {},
+            "items": [],
+        }
+        for d in diffs:
+            old_fields: dict[str, Any] = {}
+            for f in d["patch"]:
+                if f in ("key", "version"):
+                    continue
+                if f == "creators":
+                    old_fields["creators"] = zc_patch.normalize_creators(d["old"].get("creators"))
+                elif f == "itemType":
+                    old_fields["itemType"] = d["old"].get("itemType", "")
+                else:
+                    old_fields[f] = str(d["old"].get(f) or "")
+            log["items"].append({
+                "key": d["patch"]["key"], "citekey": d["citekey"], "old": old_fields,
+                "new": {k: v for k, v in d["patch"].items() if k not in ("key", "version")},
+                "warnings": d["warnings"],
+            })
+
+        results = log["results"]
+        try:
+            z.ping()
+            patches = [d["patch"] for d in diffs]
+            results = zz.write_items_chunked(z, patches)
+            log["results"] = results
+            # 写后校验：重读条目 + citekey + BBT 渲染
+            after = {it["key"]: it for it in z.items_by_keys([p["key"] for p in patches])}
+            bbt_post = bbt.citation_keys([p["key"] for p in patches]) if bbt_ok else {}
+            api_post = api_ck(after)
+            post_ck = {k: (bbt_post.get(k) or api_post.get(k, "")) for k in [p["key"] for p in patches]}
+            changed_ck = {k: (pre_ck.get(k), post_ck.get(k)) for k in post_ck
+                          if pre_ck.get(k) and post_ck.get(k) and pre_ck[k] != post_ck[k]}
+            render_issues: dict[str, list[str]] = {}
+            field_issues: dict[str, list[str]] = {}
+            csl_map = bbt.export_csl_json([post_ck[k] for k in post_ck if post_ck.get(k)]) if bbt_ok else {}
+            for d in diffs:
+                key = d["patch"]["key"]
+                if key not in after:
+                    continue
+                new_data = after[key].get("data") or {}
+                bad = []
+                for f, v in d["patch"].items():
+                    if f in ("key", "version"):
+                        continue
+                    if f == "itemType":
+                        if new_data.get("itemType") != v:
+                            bad.append("itemType 未生效")
+                    elif f == "creators":
+                        if not zc_patch.creators_equal(new_data.get("creators"), v):
+                            bad.append("creators 未生效")
+                    elif str(new_data.get(f) or "").strip() != str(v).strip():
+                        bad.append(f"{f} 未生效（现为 {str(new_data.get(f))[:60]!r}）")
+                if bad:
+                    field_issues[key] = bad
+                ck = post_ck.get(key, "")
+                if ck and ck in csl_map:
+                    issues = zc_patch.csl_creator_issues(new_data.get("creators"), csl_map[ck])
+                    if issues:
+                        render_issues[key] = issues
+            log.update({
+                "status": "written",
+                "citekey_changed": changed_ck,
+                "field_issues": field_issues,
+                "render_issues": render_issues,
+                "versions_after": {k: v.get("version") for k, v in after.items()},
+            })
+            dump_json(log_path, log)
+            dump_json(out_dir / "apply-report.json", log)
+        except Exception as exc:  # noqa: BLE001 —— 任何中断都要留下可回滚日志
+            log["status"] = "failed"
+            log["error"] = f"{type(exc).__name__}: {exc}"
+            dump_json(log_path, log)
+            dump_json(out_dir / "apply-report.json", log)
+            print(f"\n✘ 写回中断：{log['error']}")
+            print(f"  可能已有部分条目写入！部分日志 → {log_path}")
+            print("  可用 revert --log 回滚日志中记录的条目；确认库状态后重新导出、重新校准。")
+            return 1
+
+        print(f"\n完成：成功 {len(results['success'])}，无变化 {len(results['unchanged'])}，失败 {len(results['failed'])}")
+        for k, v in results["failed"].items():
+            print(f"  ✗ {k}: {v}")
+        if changed_ck:
+            print("\n⚠ citekey 发生变化（与预期不符）：")
+            for k, (a, b) in changed_ck.items():
+                print(f"  {k}: {a} → {b}")
+        elif any(pre_ck.get(k) and post_ck.get(k) for k in post_ck):
+            print(f"citekey 校验：未变化 ✓（来源：{citekey_source}）")
+        else:
+            print("citekey 校验：跳过（BBT 与 citationKey 字段都不可用，写回前后未比对）")
+        if field_issues:
+            print("\n⚠ 字段写后校验异常：")
+            for k, v in field_issues.items():
+                print(f"  {k}: " + "；".join(v))
+        if render_issues:
+            print("\n⚠ BBT 渲染作者名异常（可能导致 .bib 作者字段错误）：")
+            for k, v in render_issues.items():
+                print(f"  {k}: " + "；".join(v))
+        if results["failed"]:
+            print("\n提示：写回已部分完成；重试时只需为失败条目重新生成提案。")
+        print(f"\n回写日志（可回滚）→ {log_path}")
+        bad = bool(results["failed"]) or bool(changed_ck) or bool(field_issues) or bool(render_issues)
+        return 1 if bad else 0
+
+
+# ---------- revert ----------
+
+def _norm_field(f: str, v: Any) -> str:
+    """回滚比对用的字段归一化：只处理已知的 Zotero 侧归一化（大小写/连字符/空白）。"""
+    s = str(v or "").strip()
+    if f == "DOI":
+        s = s.casefold()
+    elif f in ("pages", "volume", "issue"):
+        s = s.replace("–", "-").replace("—", "-").replace(" ", "")
+    return s
+
+
+def cmd_revert(args: argparse.Namespace) -> int:
+    log = load_json(Path(args.log).expanduser().resolve())
+    items = log.get("items") or []
+    if not items:
+        print("日志中没有可回滚的条目。")
+        return 0
+    versions_after = log.get("versions_after") or {}
+    with zz.ZoteroLocal() as z:
+        keys = [it["key"] for it in items]
+        current = {it["key"]: it for it in z.items_by_keys(keys)}
+        patches = []
+        skipped = 0
+        for it in items:
+            cur = current.get(it["key"])
+            if not cur:
+                print(f"  ! {it['key']} 已不存在，跳过")
+                skipped += 1
+                continue
+            cur_data = cur.get("data") or {}
+            # 优先用写回后的 version 判断是否被动过（比字符串比对可靠）；旧日志没有该字段时退回字段比对
+            expected_version = versions_after.get(it["key"])
+            if isinstance(expected_version, int) and cur.get("version") != expected_version:
+                print(f"  ! {it['key']} 写回后被再次修改（version {expected_version} → {cur.get('version')}），跳过以免覆盖")
+                skipped += 1
+                continue
+            diverged = []
+            for f, v in (it.get("new") or {}).items():
+                if f == "creators":
+                    if not zc_patch.creators_equal(cur_data.get("creators"), v):
+                        diverged.append(f)
+                elif _norm_field(f, cur_data.get(f)) != _norm_field(f, v):
+                    diverged.append(f)
+            if diverged:
+                print(f"  ! {it['key']} 当前值与写回记录不符（{', '.join(diverged)}），"
+                      f"可能已被后续修改，跳过以免覆盖")
+                skipped += 1
+                continue
+            p: dict[str, Any] = {"key": it["key"], "version": cur.get("version")}
+            old = it.get("old") or {}
+            for f, v in old.items():
+                if f == "creators":
+                    p["creators"] = zc_patch.normalize_creators(v)
+                elif f == "itemType":
+                    p["itemType"] = v
+                elif isinstance(v, str):
+                    p[f] = v
+            if len(p) > 2:
+                patches.append(p)
+        if not patches:
+            print(f"没有需要回滚的条目" + (f"（{skipped} 条因交集/分歧被跳过）" if skipped else "") + "。")
+            return 1 if skipped else 0
+        print(f"将回滚 {len(patches)} 个条目：")
+        for p in patches:
+            print(f"  - {p['key']}: " + ", ".join(k for k in p if k not in ("key", "version")))
+        if args.dry_run:
+            print("\n[dry-run] 写请求：")
+            print(json.dumps(patches, ensure_ascii=False, indent=1))
+            return 0
+        if not args.yes:
+            ans = input("继续？[y/N] ").strip().lower()
+            if ans not in ("y", "yes"):
+                print("已取消。")
+                return 0
+        results = zz.write_items_chunked(z, patches)
+        print(f"回滚完成：成功 {len(results['success'])}，无变化 {len(results['unchanged'])}，失败 {len(results['failed'])}")
+        for k, v in results["failed"].items():
+            print(f"  ✗ {k}: {v}")
+        out_dir = Path(args.out).expanduser().resolve() if args.out else Path(args.log).parent
+        dump_json(out_dir / f"reverted-{now_stamp()}.json", {"reverted_at": now_iso(), "results": results})
+        return 1 if results["failed"] else 0
+    return 0
+
+
+# ---------- CLI ----------
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="DSH Zotero metadata calibration IO")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    e = sub.add_parser("export", help="导出结构化快照（只读）")
+    e.add_argument("--out", required=True, help="导出目录（如 .tmp/zotero-calibrate-YYYYMMDD-HHMM）")
+    e.add_argument("--hours", type=int, default=24, help="只导出最近 N 小时新增的条目（默认 24）")
+    e.add_argument("--all", action="store_true", help="全库导出（忽略 --hours）")
+    e.add_argument("--types", default="", help="限定条目类型，逗号分隔（journalArticle,conferencePaper,...）")
+    e.add_argument("--citekeys", default="", help="只导出指定 citekey（逗号分隔）")
+    e.add_argument("--keys", default="", help="只导出指定 Zotero item key（逗号分隔）")
+    e.add_argument("--limit", type=int, default=0, help="最多导出 N 条")
+    e.add_argument("--no-pdf", action="store_true", help="不解析 PDF 附件")
+    e.add_argument("--pdf-text", action="store_true", help=argparse.SUPPRESS)  # 已废弃：PDF 文本默认抽取，保留仅为兼容旧命令
+    e.add_argument("--pdf-pages", type=int, default=2, help="抽取 PDF 前 N 页（默认 2）")
+    e.add_argument("--pdf-chars", type=int, default=6000, help="每篇 PDF 文本上限（默认 6000）")
+    e.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("precheck", help="抓取 Crossref/OpenAlex/arXiv，生成差异提示")
+    p.add_argument("--run", required=True, help="export 的目录")
+    p.add_argument("--out", default="", help="输出目录（默认写到 run 目录）")
+    p.add_argument("--concurrency", type=int, default=4)
+    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--only", default="", help="只预检这些 key/citekey（逗号分隔）")
+    p.add_argument("--no-arxiv", action="store_true")
+    p.set_defaults(func=cmd_precheck)
+
+    a = sub.add_parser("apply", help="写回审核通过的提案（版本锁 + citekey 保护）")
+    a.add_argument("--proposals", required=True, help="提案文件或目录（每个 *.json 是一条或一组提案）")
+    a.add_argument("--run", default="", help="export 的目录（用于 citekey/版本交叉校验）")
+    a.add_argument("--out", default="", help="日志输出目录（默认 run 目录）")
+    a.add_argument("--only", default="", help="只应用这些 key/citekey")
+    a.add_argument("--skip", default="", help="跳过这些 key/citekey")
+    a.add_argument("--min-confidence", default="low", choices=["low", "medium", "high"])
+    a.add_argument("--fields", default="", help="只写这些字段（逗号分隔；creators 用 creators）")
+    a.add_argument("--allow-type-change", action="store_true")
+    a.add_argument("--dry-run", action="store_true", help="只打印将提交的写请求")
+    a.add_argument("--yes", action="store_true", help="不交互确认")
+    a.set_defaults(func=cmd_apply)
+
+    r = sub.add_parser("revert", help="按 applied-*.json 回滚")
+    r.add_argument("--log", required=True)
+    r.add_argument("--out", default="")
+    r.add_argument("--dry-run", action="store_true")
+    r.add_argument("--yes", action="store_true")
+    r.set_defaults(func=cmd_revert)
+
+    args = ap.parse_args(argv)
+    if getattr(args, "hours", None) is not None and args.hours < 0:
+        ap.error("--hours 不能为负")
+    if getattr(args, "limit", None) is not None and args.limit < 0:
+        ap.error("--limit 不能为负")
+    for name, minimum in (("pdf_pages", 1), ("pdf_chars", 1)):
+        value = getattr(args, name, None)
+        if value is not None and value < minimum:
+            ap.error(f"--{name.replace('_', '-')} 必须 >= {minimum}")
+    if getattr(args, "limit", 0) == 0:
+        args.limit = None
+    try:
+        return args.func(args)
+    except (FileNotFoundError, json.JSONDecodeError) as e:
+        print(f"✘ 读取失败（文件不存在或 JSON 损坏）：{e}")
+        return 1
+    except zz.ZoteroError as e:
+        print(f"✘ Zotero 访问失败：{e}")
+        return 1
+    except KeyboardInterrupt:
+        print("\n已中断")
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
