@@ -1,0 +1,172 @@
+# -*- coding: utf-8 -*-
+"""译文结构自检：UTF-8 / 占位残留 / 页码标注 / 图注格式 / 译注编号与内联引用 / 术语表 / 图片链接 / 符号残留 / 数值键。
+
+用法: python check_translation.py 译文.md [更多.md ...] [--keys 关键值1,关键值2,...]
+退出码: 全部通过 0，否则 1。
+
+--keys 的每个键按文件逐一匹配（键必须出现在传入的译文里）；多文件时若同一键命中多个文件会提示来源不唯一。
+"""
+import argparse
+import io
+import os
+import re
+import sys
+
+# 抽取残留与未完成标记
+PLACEHOLDER = [
+    (r"TODO", "TODO"), (r"FIXME", "FIXME"), (r"待补", "待补"), (r"【待", "【待"),
+    (r"\bCONT\b", "CONT"), (r"[（(]占位[）)]|\[占位\]", "占位"),
+]
+# 需要页码标注的二级标题排除项
+EXCLUDED_H2 = ("译注汇总", "参考文献", "ORCID")
+# 私有区（PUA）字符与替换字符：PDF 数学字体抽取出错后未复原的典型残渣
+BAD_CHARS = re.compile("[\ue000-\uf8ff\ufffd]")
+CAPTION_RE = re.compile(r"^> \*\*图 (\d+(?:\.\d+)?)\*\*\u3000")
+
+
+def check_file(path):
+    issues = []
+    raw = open(path, "rb").read()
+    try:
+        t = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as e:
+        return [f"UTF-8 严格解码失败: {e}"], None
+    lines = t.splitlines()
+
+    # 占位残留
+    for i, ln in enumerate(lines, 1):
+        for pat, name in PLACEHOLDER:
+            if re.search(pat, ln):
+                issues.append(f"L{i} 占位残留 [{name}]: {ln.strip()[:50]}")
+
+    # 私有区/替换字符残留（对应 SKILL.md §2 的符号复原）
+    for i, ln in enumerate(lines, 1):
+        chars = BAD_CHARS.findall(ln)
+        if chars:
+            labels = " ".join(f"U+{ord(c):04X}" for c in chars)
+            issues.append(f"L{i} 未复原符号残留 [{labels}]: {ln.strip()[:50]}")
+
+    # 页码标注：每个 ## 标题（除排除项）到下一 ## 标题间须有（原文 p.；中间隔 ### 不算越界
+    for i, ln in enumerate(lines):
+        if ln.startswith("## "):
+            head = ln[3:]
+            if any(k in head for k in EXCLUDED_H2):
+                continue
+            seg = []
+            for j in range(i + 1, min(i + 10, len(lines))):
+                if re.match(r"^#{1,2} ", lines[j]):
+                    break
+                seg.append(lines[j])
+            if not any("（原文 p" in s or "(原文 p" in s for s in seg):
+                issues.append(f"L{i + 1} ## 标题缺页码标注: {head[:40]}")
+
+    # 图注格式 + 图号唯一
+    captions = {}
+    for i, ln in enumerate(lines, 1):
+        if ln.startswith("> **图"):
+            m = CAPTION_RE.match(ln)
+            if not m:
+                issues.append(f"L{i} 图注格式异常: {ln.strip()[:40]}")
+                continue
+            captions.setdefault(m.group(1), []).append(i)
+    for fno, at in captions.items():
+        if len(at) > 1:
+            issues.append(f"图 {fno} 出现 {len(at)} 处图注（行 {', '.join(map(str, at))}）")
+
+    # 译注编号连续 + 正文内联引用可解析
+    note_max = 0
+    m = re.search(r"^## 译注汇总\s*$", t, re.M)
+    if not m:
+        issues.append("缺少 ## 译注汇总")
+    else:
+        seg = t[m.end():]
+        nxt = re.search(r"^## ", seg, re.M)
+        if nxt:
+            seg = seg[:nxt.start()]
+        nums = []
+        for ln in seg.splitlines():
+            mm = re.match(r"^\s*(\d+)\.\s", ln)
+            if mm:
+                nums.append(int(mm.group(1)))
+        if nums and nums != list(range(1, len(nums) + 1)):
+            issues.append(f"译注编号不连续: {nums}")
+        if not nums:
+            issues.append("译注汇总无编号条目")
+        note_max = len(nums)
+    for i, ln in enumerate(lines, 1):
+        for ref in re.findall(r"见译注汇总第\s*(\d+)\s*条", ln):
+            n = int(ref)
+            if note_max and not 1 <= n <= note_max:
+                issues.append(f"L{i} 内联引用「见译注汇总第 {n} 条」越界（共 {note_max} 条）")
+
+    # 参考文献不应收录（§4：一律不译、不收入，仅在译注说明条数与所在页）
+    if re.search(r"^##\s+.*?(参考文献|REFERENCES)\s*$", t, re.M | re.I):
+        issues.append("收录了参考文献章节（§4 要求不译不收，仅在译注里说明条数与所在页）")
+
+    # 术语表
+    if "| 英文 | 中译 |" not in t:
+        issues.append("缺少术语表表头 | 英文 | 中译 |")
+
+    # 图片链接解析（支持 markdown 的 "路径 title" 与 <带空格路径> 写法；要求相对路径）
+    base = os.path.dirname(os.path.abspath(path))
+    for i, ln in enumerate(lines, 1):
+        for raw in re.findall(r"!\[[^\]]*\]\(([^)]+)\)", ln):
+            link = raw.strip()
+            if link.startswith("<") and ">" in link:
+                link = link[1:link.index(">")]
+            elif link.split():
+                link = link.split()[0]  # 去掉 title
+            if re.match(r"^(?:[A-Za-z]:[\\/]|/|https?://)", link):
+                issues.append(f"L{i} 图片应使用相对路径: {link}")
+                continue
+            if not os.path.exists(os.path.join(base, link)):
+                issues.append(f"L{i} 图片链接缺失: {link}")
+    return issues, t
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("files", nargs="+")
+    ap.add_argument("--keys", default="", help="逗号分隔的数值/关键值抽查键（须取自本文档源文；只支持单篇）")
+    a = ap.parse_args()
+
+    keys = [k.strip() for k in a.keys.split(",") if k.strip()]
+    if keys and len(a.files) > 1:
+        print("✘ --keys 只支持单篇校验：数值键必须取自该篇源文，请逐篇运行")
+        sys.exit(1)
+    texts = {}
+    fail = 0
+    for f in a.files:
+        try:
+            issues, text = check_file(f)
+        except OSError as e:
+            print(f"### {f}: 无法读取（{e}）")
+            fail += 1
+            texts[f] = ""
+            continue
+        texts[f] = text or ""
+        print(f"### {f}: {'通过' if not issues else str(len(issues)) + ' 项问题'}")
+        for x in issues:
+            print(f"  ✘ {x}")
+        fail += len(issues)
+
+    if keys:
+        for k in keys:
+            hit = [f for f, t in texts.items() if k in t]
+            if not hit:
+                print(f"✘ 数值键缺失: {k}")
+                fail += 1
+            elif len(hit) > 1:
+                print(f"  ! 数值键 {k} 同时命中 {len(hit)} 个文件，来源不唯一：{', '.join(hit)}")
+        print(f"数值键抽查: {len(keys)} 项（缺失即失败）")
+
+    print(f"\n结论: {'全部通过' if fail == 0 else f'{fail} 项未通过'}")
+    sys.exit(0 if fail == 0 else 1)
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+    main()
