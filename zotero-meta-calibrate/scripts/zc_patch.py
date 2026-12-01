@@ -55,14 +55,29 @@ def normalize_creators(creators: list[dict] | None) -> list[dict]:
     return out
 
 
-def _canon_creator(c: dict) -> tuple[str, str]:
+def _canon_creator(c: dict, *, ignore_case: bool = False) -> tuple[str, str]:
+    """规范化单个作者用于比较：creatorType 大小写无关，姓名做 NFC + 空白折叠。
+
+    姓名大小写默认保留差异（ignore_case=False）：姓名大小写可能是有意义的数据
+    （如德文前缀 von/van 的小写），提案里显式的 `Von Stechow` → `von Stechow`
+    必须能被识别为真实变更，否则会被静默丢弃。
+    """
     n = c.get("name") or " ".join(x for x in (c.get("firstName", ""), c.get("lastName", "")) if x)
-    n = re.sub(r"\s+", " ", unicodedata.normalize("NFC", n)).strip().casefold()
+    n = re.sub(r"\s+", " ", unicodedata.normalize("NFC", n)).strip()
+    if ignore_case:
+        n = n.casefold()
     return (c["creatorType"].casefold(), n)
 
 
-def creators_equal(a: list[dict] | None, b: list[dict] | None) -> bool:
-    return [_canon_creator(c) for c in normalize_creators(a)] == [_canon_creator(c) for c in normalize_creators(b)]
+def creators_equal(a: list[dict] | None, b: list[dict] | None, *,
+                   ignore_case: bool = False) -> bool:
+    """比较两份作者列表是否相同（顺序敏感）。
+
+    默认区分大小写，因此提案中仅大小写不同的姓名修正会被写回；
+    仅当调用方明确希望忽略大小写时才传 ignore_case=True。
+    """
+    return ([_canon_creator(c, ignore_case=ignore_case) for c in normalize_creators(a)]
+            == [_canon_creator(c, ignore_case=ignore_case) for c in normalize_creators(b)])
 
 
 def display_creators(creators: list[dict] | None, max_names: int = 6) -> str:
@@ -191,6 +206,9 @@ def csl_creator_issues(item_creators: list[dict] | None, csl_item: dict | None) 
 
     CSL 数据来自同一库，正常情况下应与库内完全一致；不一致说明 BBT 对姓名切分有问题，或
     库内数据本身有问题（例如 firstName 含多 token 被 BBT 拆进 family）。
+
+    CSL 对 `von`/`van`/`de` 等前缀使用 `non-dropping-particle` 字段（family 只放主干姓氏），
+    比较时要把粒子拼回 family，否则会把正常的粒子姓名误报为切分异常。
     """
     issues: list[str] = []
     cur = normalize_creators(item_creators)
@@ -202,6 +220,9 @@ def csl_creator_issues(item_creators: list[dict] | None, csl_item: dict | None) 
             continue
         for i, (c, s) in enumerate(zip(cur_role, csl_role), 1):
             got_fam = (s.get("family") or s.get("literal") or "").strip()
+            particle = (s.get("non-dropping-particle") or "").strip()
+            if particle and got_fam and not got_fam.casefold().startswith(particle.casefold() + " "):
+                got_fam = f"{particle} {got_fam}"
             got_giv = (s.get("given") or "").strip()
             want_fam = c["name"] if c.get("name") else c.get("lastName", "")
             want_giv = "" if c.get("name") else c.get("firstName", "")

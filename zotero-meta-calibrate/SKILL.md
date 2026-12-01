@@ -2,8 +2,8 @@
 name: zotero-meta-calibrate
 description: 用 DSH 的联网/PDF 能力校准 Zotero 文献元数据并安全写回：导出结构化快照（默认最近 24 小时新增，可全库）→ 联网/PDF 取证与提案 → 版本锁写回 + citekey 保护 + BBT 渲染校验。当需要修复 Zotero 中作者、标题、卷期页码、摘要等元数据错误，或核查「通过标识符更新元数据」留下的错漏时使用。
 metadata:
-  version: "1.2"
-  updated: "2026-12-01"
+  version: "1.3"
+  updated: "2026-12-02"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
@@ -22,7 +22,8 @@ metadata:
 4. **证据优先**：没有可核对来源（PDF、Crossref、OpenAlex、出版社页面）的改动一律不改；
    `decision=keep` 也是合格结论。不得凭记忆补全作者、页码、年份。
 5. **姓名可以扩写**：有可靠来源（出版方原始串、ORCID 等）时允许把缩写扩写为全名；但不得凭空补全，
-   只有「确有错误」才必须改（错拼、姓/名颠倒、漏作者、多余 token）。
+   只有「确有错误」才必须改（错拼、姓/名颠倒、漏作者、多余 token）。姓名大小写（如德文前缀
+   `von`/`van` 的小写）属于可写差异：提案显式给出完整 creators 时，即使只有大小写不同也会写回。
 6. 写入前必须让用户看到 diff 并确认；`--yes` 只在用户明确同意后使用。
 
 ## 1. 导出（只读）
@@ -71,6 +72,8 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261130-2300 --concurre
   确认不了就保留原缩写，不要猜。
 - 改作者前先想 BBT 会怎么渲染：库内 `firstName` 含多个 token（如 `Ning bo`）时，BBT 可能把
   family 切成 `bo Kang`，导出 `.bib` 就坏了。`apply` 会在写后校验并报告这类问题。
+- 大小写修正（如 `Von Stechow` → `von Stechow`）可以写回：`creators_equal` 默认区分大小写
+  （只做 NFC + 空白折叠），提案须给出完整作者列表；写后仍会做 citekey 与 BBT 渲染校验。
 - 不要改 `title` 的大小写风格（句首大写 vs 标题式大写由 linter 管）。
 
 ## 4. 提案格式
@@ -95,6 +98,7 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261130-2300 --concurre
 ```
 
 - `fields` 只放要改的字段；`creators` 只放**完整的新作者列表**（改作者时）；`decision=keep` 可不给 fields/creators。
+- `creators` 与库内仅大小写不同时也会生效（比较区分大小写），不会被当作"无变化"静默忽略。
 - `decision`：`update`（缺省）表示要写回，`keep` 表示核对后确认无需改动。`apply` 只写 `update`，
   跳过 `keep` 并打印计数；`decision` 其它取值会被跳过并告警。
 - `version` **必填**且必须来自导出快照（`snapshot.json` 里同 key 的 `version`）：缺 version、与快照不符、
@@ -116,7 +120,8 @@ python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... `
 - `--dry-run` 只打印将提交的 patch；确认无误后再真正执行（会弹 Zotero 授权窗，勾选 Always Allow 后免弹）。
   BBT 不可用时，dry-run 会提示 citekey 保护已改用 Zotero `citationKey` 字段兜底、渲染校验已跳过。
 - 写后用重读条目、citekey 比对、Better CSL JSON 渲染校验（按 author/editor 角色比对姓名切分）三重校验；
-  异常会打印并写入日志。
+  异常会打印并写入日志。`von`/`van`/`de` 等前缀按 CSL `non-dropping-particle` 拼回 family 后比较，
+  不会误报为切分异常；仅真实切分/编码错误才报警。
 - 有失败条目、字段写后校验异常、citekey 变化或渲染异常时，退出码为 1（正常为 0）。
   部分失败时提示"写回已部分完成"，重试只需为失败条目重新生成提案。
 - 任何写回中断（网络、Zotero 重启、412/401 重试失败）都会先落盘部分日志（`status: failed` + 已记录旧值），
@@ -153,9 +158,12 @@ python $zc revert --log .tmp/.../applied-20261130-231500.json
 
 - [ ] 每条改动都有 `evidence`（真实 URL + 原文片段）或明确的 PDF 依据
 - [ ] 姓名扩写均有可靠来源（或保留原缩写）；OpenAlex 只用了 `raw_author_name`
+- [ ] 若修正姓名大小写，提案给出完整 creators，且写后 citekey/BBT 渲染校验均通过
 - [ ] 提案 `version` 来自快照且与写回前当前版本一致（`apply` 未报 version 不符）
 - [ ] 只写了 `decision=update` 的提案；`keep` 的提案未被写回（`apply` 输出计数）
 - [ ] `citekey` 写回前后未变（输出「citekey 校验：未变化 ✓」并注明来源；若为「跳过」则确认原因并人工核对）
 - [ ] 无 BBT 渲染异常（若有，按 §7 修库内姓名切分）
 - [ ] `applied-*.json` 已保留；用户已看 diff 并确认
+- [ ] 修改过脚本后已运行回归测试：`python -m unittest discover -s scripts -p "test_*.py"`
+      （`scripts/test_zc_patch.py` 覆盖作者大小写比较与 `von`/`van` 粒子姓名的渲染校验）
 - [ ] 输出用中文，路径给出相对工作区的可点击位置
