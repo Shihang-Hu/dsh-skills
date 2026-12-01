@@ -104,10 +104,19 @@ class ZoteroLocal:
         return items, hdrs.get("Last-Modified-Version", "")
 
     def items_by_keys(self, keys: list[str]) -> list[dict]:
+        """按 itemKey 读取条目，且只返回请求的 key。
+
+        注意：Zotero 本地 API 的 `?itemKey=` 过滤会连带返回该条目的子条目（附件/笔记），
+        调用方（apply/revert 的版本与 citekey 校验）不应把子条目当成目标条目，
+        因此这里按请求集合过滤。
+        """
+        wanted = set(keys)
         out: list[dict] = []
         for i in range(0, len(keys), 50):
             chunk = keys[i:i + 50]
-            out.extend(self._json("GET", "users/0/items", params={"format": "json", "itemKey": ",".join(chunk)}))
+            items = self._json("GET", "users/0/items",
+                               params={"format": "json", "itemKey": ",".join(chunk)})
+            out.extend(it for it in items if it.get("key") in wanted)
         return out
 
     def children(self, key: str) -> list[dict]:
