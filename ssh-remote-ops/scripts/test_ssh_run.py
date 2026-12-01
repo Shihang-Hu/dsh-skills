@@ -11,12 +11,15 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
 import shlex
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -189,6 +192,83 @@ class MainDryRunTest(unittest.TestCase):
             ssh_run.execute = original
         self.assertEqual(code, 124)
         self.assertIn("超时", err.getvalue())
+
+
+class DecodeTest(unittest.TestCase):
+    def test_plain_utf8_is_unchanged(self) -> None:
+        self.assertEqual(ssh_run._decode("远端中文错误".encode("utf-8")), "远端中文错误")
+
+    def test_ascii_octal_escapes_are_not_rewritten(self) -> None:
+        raw = b"code \\123\\124\\125\\126"
+        self.assertEqual(ssh_run._decode(raw), raw.decode("ascii"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows OpenSSH 的本地化转义格式")
+    def test_windows_localized_escapes_are_restored(self) -> None:
+        raw = (b"ssh: Could not resolve hostname x: "
+               b"\\262\\273\\326\\252\\265\\300\\325\\342\\321\\371\\265\\304\\326\\367\\273\\372\\241\\243 \r\n")
+        self.assertIn("不知道这样的主机。", ssh_run._decode(raw))
+
+
+class CheckCommandTest(unittest.TestCase):
+    def test_hostname_and_user_parsed_after_probe_marker(self) -> None:
+        def fake_execute(*_args: object, **_kwargs: object) -> tuple[bytes, bytes, int, float]:
+            return b"Welcome to the lab\nSSH_PROBE_OK\nbox01\nuser\n", b"", 0, 0.1
+
+        buffer = io.StringIO()
+        with mock.patch.object(ssh_run, "execute", fake_execute), \
+                contextlib.redirect_stdout(buffer):
+            code = ssh_run.main(["check", "box01"])
+        self.assertEqual(code, 0)
+        payload = json.loads(buffer.getvalue().splitlines()[0])
+        self.assertEqual(payload["status"], "key_ok")
+        self.assertEqual(payload["hostname"], "box01")
+        self.assertEqual(payload["user"], "user")
+
+    @unittest.skipUnless(os.name == "nt", "Windows OpenSSH 的本地化转义格式")
+    def test_localized_stderr_tail_is_readable(self) -> None:
+        raw_err = (b"ssh: Could not resolve hostname x: "
+                   b"\\262\\273\\326\\252\\265\\300\\325\\342\\321\\371\\265\\304\\326\\367\\273\\372\\241\\243 \r\n")
+
+        def fake_execute(*_args: object, **_kwargs: object) -> tuple[bytes, bytes, int, float]:
+            return b"", raw_err, 255, 0.1
+
+        buffer = io.StringIO()
+        with mock.patch.object(ssh_run, "execute", fake_execute), \
+                contextlib.redirect_stdout(buffer):
+            code = ssh_run.main(["check", "x"])
+        self.assertEqual(code, 1)
+        payload = json.loads(buffer.getvalue().splitlines()[0])
+        self.assertIn("不知道这样的主机。", payload["stderr_tail"])
+
+
+class RunArgumentTest(unittest.TestCase):
+    def test_missing_stdin_file_reports_error(self) -> None:
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = ssh_run.main(["run", "host", "--stdin-file", "definitely-missing.csv",
+                                 "--", "cat"])
+        self.assertEqual(code, 2)
+        self.assertIn("--stdin-file", err.getvalue())
+
+    def test_tail_must_be_positive(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ssh_run.main(["run", "host", "--tail", "0", "--", "true"])
+
+    def test_stdin_flags_are_mutually_exclusive(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ssh_run.main(["run", "host", "--stdin", "--stdin-file", "x", "--", "cat"])
+
+
+class ExecuteStdinTest(unittest.TestCase):
+    def test_stdin_file_is_piped(self) -> None:
+        code = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "in.txt"
+            path.write_text("hello", encoding="utf-8")
+            out, _, exit_code, _ = ssh_run.execute(
+                code, timeout=10, stdin_file=str(path), inherit_stdin=False)
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(out, b"hello")
 
 
 if __name__ == "__main__":
