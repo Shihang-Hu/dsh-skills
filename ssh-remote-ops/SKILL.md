@@ -2,7 +2,7 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、非交互安全执行与输出治理、终端与连接尽量复用、tmux 长任务保活与断线恢复、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "1.3"
+  version: "1.4"
   updated: "2026-12-02"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
@@ -14,7 +14,9 @@ metadata:
 
 ## 0. 硬约束（不可商量）
 
-1. **连接与终端尽量复用**：同一主机优先复用已有会话/连接，不要为图省事重复开终端；
+1. **连接与终端尽量复用**：同一主机优先复用已有会话/连接，不要为图省事重复开终端。
+   Track A 每次 `run` 都是新连接（本机无 ControlMaster，见 §1），复用方式是**把相关命令合并进一次 `run`**；
+   需要持久 shell 时在终端里常驻 ssh（配合远端 tmux）。
    任务确实需要（并行盯日志、同时交互多个作业、隧道与 shell 并存等）时可以多开，说明理由即可。
    **密码/二次验证主机每多开一次连接就多一次密码 + 验证码**：默认只开一个，确需多开先告知用户。
 2. **认证归用户**：绝不代输密码/验证码，不把凭证写进命令、环境变量、脚本、聊天或日志；
@@ -29,12 +31,14 @@ metadata:
    未确认 `write_root` 的主机只能读。不得写 home 根、`/tmp`、`/etc`、系统目录或他人目录；
    要写 `write_root` 之外，必须由用户明确要求，并先展示具体路径与影响。
 5. **不擅自改 ssh 配置**：`~/.ssh/config`、`known_hosts`、远端 `authorized_keys` 只在用户明确要求时修改。
+   唯一例外是 §1/§3.2 的 `check`：用 `StrictHostKeyChecking=accept-new` 记录**首次见到的**主机密钥，
+   不覆盖已有条目、不关闭校验；已有条目不一致仍按 §7 停止。
 6. **输出治理**：远端输出写日志再 `tail`，不把整段日志灌进上下文；大输出在远端用 `grep`/`tail` 收窄。
 7. **失败先停**：连接/认证/主机密钥异常时停止重试，按 §7 向用户报告，不要反复试错。
 
 先读同目录的 `LOCAL_HOSTS.md`（本机清单，已被 `.gitignore` 忽略、不入库）：里面有各别名已实测的
-认证方式与 `write_root`。若该文件不存在或未覆盖目标主机，先跑探测再决定 Track；`write_root`
-未确认前按只读处理。
+认证方式与 `write_root`。文件不存在时，复制同目录的 `LOCAL_HOSTS.example.md` 为 `LOCAL_HOSTS.md`
+再补全；未覆盖目标主机时先跑探测再决定 Track；`write_root` 未确认前按只读处理。
 
 ## 0.5 快速判断
 
@@ -66,21 +70,25 @@ python $ssh check gpu01 --connect-timeout 10
 `check` 的退出码：`key_ok` 返回 0；其它状态返回 1——**这是探测结果，不是脚本异常**，按 `status` 处理即可。
 
 需要看别名解析后的配置（不连接）时：`ssh -G myserver`（看 HostName/User/Port/IdentityFile）。
+`hosts` 只读 `~/.ssh/config` 本体，不跟进 `Include`。
+多跳/跳板机：在 `~/.ssh/config` 里写 `ProxyJump`（或 `ProxyCommand`），`ssh`/`ssh_run.py`/`scp` 会自动走，
+不要手动逐跳登录或逐跳传文件；主机密钥按最终目标主机校验。
 
 下文示例里的 `/data/work` 是占位符，执行前替换成 `LOCAL_HOSTS.md` 中该主机**已确认的 `write_root`**。
 约定：`write_root` = 该主机 home 下的 `dsh-work/`（如 home 为 `/data/user` → `/data/user/dsh-work`）；
 示例里的 `<write_root>` 也按此替换。它是**写入根目录**，内部子目录划分只是推荐约定。
 
-**本机实测环境（2026-12-02）**：OpenSSH_for_Windows 9.5p2；**不支持 ControlMaster 连接复用**
+**本机实测环境（2026-12-02，换机器需重新验证）**：OpenSSH_for_Windows 9.5p2；**不支持 ControlMaster 连接复用**
 （报 `getsockname failed: Not a socket`）——不要尝试 `-o ControlMaster`，每次 `ssh` 都是新连接；
-无 rsync，`scp` 可用；`ssh-agent` 服务存在（默认 Stopped）；支持 `SSH_ASKPASS`/`SSH_ASKPASS_REQUIRE=force`（§3）。
+无 rsync，`scp` 可用；`ssh-agent` 服务存在但默认 `Disabled`（启用需管理员，见 §7）；
+支持 `SSH_ASKPASS`/`SSH_ASKPASS_REQUIRE=force`（§3）。
 
 ## 2. Track A：密钥主机（非交互执行）
 
 ```powershell
 python $ssh run gpu01 --log .tmp\job\ssh.log -- bash -lc 'hostname; nvidia-smi -L'
 python $ssh run myserver --timeout 60 -- bash -lc 'cd /data/work/proj && make -j8'
-python $ssh run myserver --dry-run -- bash -lc 'ls -l ~'      # 只打印将执行的 ssh 命令行
+python $ssh run myserver --dry-run -- bash -lc 'ls -l ~'      # 打印将执行的 ssh 命令行（POSIX 引号，仅供核对）
 ```
 
 规则：
@@ -115,6 +123,8 @@ python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
 后 ssh 不再从终端读密码，而是调用该助手弹窗；用户按键只进弹窗、不进 DSH 终端，
 因此终端控制权不会转移（实测：认证后仍能 `terminal_send`）。助手不含凭证、不写日志。
 窗口标题为「SSH 认证」：密码提示会遮码，验证码提示不遮码；输错/取消会由 ssh 重新请求或判定认证失败。
+**只使用本仓库源码编译出的 `askpass.exe`**：不要用来源不明或他人拷贝的助手（同用户权限下可被替换截获口令）；
+若 `askpass.exe` 不存在，先重跑本脚本编译。
 
 ### 3.2 推荐流程（GUI 认证，agent 保持控制）
 
@@ -191,8 +201,9 @@ scp -o BatchMode=yes myserver:/data/work/out/result.csv .\result.csv
 - 覆盖已有文件、删除远端文件前先确认；大文件传完用 `Get-FileHash` 与远端 `sha256sum` 对比。
 - 小文件不新开连接：`run HOST --stdin-file .\data.csv -- bash -lc 'cat > <write_root>/tmp/data.csv'`。
 - 方向别写反：`scp 本地 宿主:远端路径`；`-r` 递归。
-- 密码/二次验证主机**不能**用 scp（会新建连接触发再次认证）；小文件用 Track B 会话内的
-  `base64 -d > file <<'EOF' ... EOF` 粘贴块，大文件让用户用其他通道传，或先问用户方案。
+- 密码/二次验证主机**默认不用** scp/新连接：会再触发一次密码 + 验证码。小文件用 Track B 会话内的
+  `base64 -d > file <<'EOF' ... EOF` 粘贴块；大文件先问用户方案（确需 scp 时在已认证终端里
+  再认证一次，先征得用户同意）。
 
 ## 6. 端口转发
 
@@ -207,7 +218,7 @@ scp -o BatchMode=yes myserver:/data/work/out/result.csv .\result.csv
 |---|---|
 | 255 + `no such identity: ...` | 配置的私钥路径不存在；报告用户，不要自动改 `~/.ssh/config` |
 | 255 + `Permission denied (publickey,...)` | 密钥不可用；看是否列了 `password`/`keyboard-interactive` → Track B |
-| 255 + `Permission denied`，但私钥带口令 | BatchMode 无法输入口令：启用 `ssh-agent`（Windows OpenSSH Authentication Agent 服务）并 `ssh-add` 私钥，或改走 Track B 交互终端；不要把口令写进文件 |
+| 255 + `Permission denied`，但私钥带口令 | BatchMode 无法输入口令：启用 `ssh-agent`（Windows OpenSSH Authentication Agent 服务默认 `Disabled`，需管理员：`Set-Service ssh-agent -StartupType Manual`、`Start-Service ssh-agent`，再 `ssh-add` 私钥），或改走 Track B 交互终端；不要把口令写进文件 |
 | `Host key verification failed` | **停止**并报告：可能重装系统或中间人；绝不 `StrictHostKeyChecking=no` |
 | `Connection timed out` / `refused` / `Could not resolve` | 网络、VPN、端口、DNS、fail2ban；先让用户确认网络/VPN 状态，不要盲目重试 |
 | 终端没有出现 password 提示，桌面弹出置顶「SSH 认证」窗口 | 这是 §3.2 的预期行为（GUI askpass），在弹窗输入即可；不要因此另开连接 |

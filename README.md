@@ -32,6 +32,13 @@ python tools/check_skills.py
 `description` ≤ 500 字符（超出会被会话目录截断）、无 DSH 会整体忽略的旧字段、`scripts/*.py` 语法可编译、
 `SKILL.md` 引用的脚本存在且无死脚本。
 
+改动 `ssh-remote-ops` / `zotero-meta-calibrate` 的脚本后，再跑各自单测（纯本地，不建立 SSH/Zotero 连接）：
+
+```powershell
+python -m unittest discover -s ssh-remote-ops/scripts -p "test_*.py"
+python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
+```
+
 DSH 的会话目录只渲染 `name` + `description`（`description` 上限 500 字符，超出截断），
 `whenToUse`/`metadata` 不参与模型路由——触发条件请写进 `description`。
 
@@ -40,4 +47,8 @@ DSH 的会话目录只渲染 `name` + `description`（`description` 上限 500 �
 - Python 3.9+（`zotero-meta-calibrate`、`ssh-remote-ops` 仅标准库；`paper-translation` 裁图脚本另需 Pillow，`crop_book_figures.py` 还需 numpy）
 - `paper-translation`：可选 `pdftotext` / `pdftoppm`（poppler 或 MiKTeX）与 LaTeX 环境
 - `zotero-meta-calibrate`：Zotero 10+（本地 API 与写入授权）；使用 BBT 校验时需安装 Better BibTeX
-- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交）
+- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
+
+## 许可
+
+本项目采用 [MIT](LICENSE) 许可，Copyright (c) 2026 Shihang Hu。
