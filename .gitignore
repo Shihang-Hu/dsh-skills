@@ -1,2 +1,5 @@
 __pycache__/
 *.py[cod]
+
+# 本机主机清单，含内网信息，不入库
+ssh-remote-ops/LOCAL_HOSTS.md
