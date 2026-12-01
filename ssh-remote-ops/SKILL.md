@@ -2,7 +2,7 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、非交互安全执行与输出治理、终端与连接尽量复用、tmux 长任务保活与断线恢复、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "1.4"
+  version: "1.5"
   updated: "2026-12-02"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
@@ -25,24 +25,23 @@ metadata:
 3. **动作分级**：只读探测（`hostname`、`ls`、`df`、`nvidia-smi`、`tail`）可直接做；
    `sudo`、`rm -rf`、覆盖文件、`kill`、重启/停服务、`pip install`、`sbatch`/提交作业、
    改 `~/.bashrc` 或系统配置 → 先把**具体命令与影响**给用户看，得到确认再执行。
-4. **写入边界（默认只读）**：任何创建/修改/删除/覆盖，只允许写在该主机 `LOCAL_HOSTS.md` 里
-   **已确认的 `write_root`** 之下。**`write_root` 内任意路径都可以写**；`tmp/`、`logs/`、`out/`、
-   `<task-slug>/` 只是推荐约定（临时文件/日志/产物/单任务目录），不是强制子目录。
-   未确认 `write_root` 的主机只能读。不得写 home 根、`/tmp`、`/etc`、系统目录或他人目录；
-   要写 `write_root` 之外，必须由用户明确要求，并先展示具体路径与影响。
+4. **写入边界**：服务器默认可读；写入限定在 `~/dsh-work`（该主机 home 下的 `dsh-work/`），
+   内部路径任意（`tmp/`、`logs/`、`out/`、`<task-slug>/` 只是约定）。用户明确要求时，可写
+   `~/dsh-work` 之外的指定路径，但须先展示具体路径与影响；未经要求不写 home 根、`/tmp`、`/etc`、
+   系统目录或他人目录。
 5. **不擅自改 ssh 配置**：`~/.ssh/config`、`known_hosts`、远端 `authorized_keys` 只在用户明确要求时修改。
    唯一例外是 §1/§3.2 的 `check`：用 `StrictHostKeyChecking=accept-new` 记录**首次见到的**主机密钥，
    不覆盖已有条目、不关闭校验；已有条目不一致仍按 §7 停止。
 6. **输出治理**：远端输出写日志再 `tail`，不把整段日志灌进上下文；大输出在远端用 `grep`/`tail` 收窄。
 7. **失败先停**：连接/认证/主机密钥异常时停止重试，按 §7 向用户报告，不要反复试错。
 
-先读同目录的 `LOCAL_HOSTS.md`（本机清单，已被 `.gitignore` 忽略、不入库）：里面有各别名已实测的
-认证方式与 `write_root`。文件不存在时，复制同目录的 `LOCAL_HOSTS.example.md` 为 `LOCAL_HOSTS.md`
-再补全；未覆盖目标主机时先跑探测再决定 Track；`write_root` 未确认前按只读处理。
+先读同目录的 `LOCAL_HOSTS.md`（本机清单，已被 `.gitignore` 忽略、不入库）：内有各别名已实测的
+认证方式与 `write_root`（= home 下的 `dsh-work/`）。文件不存在时，复制同目录的
+`LOCAL_HOSTS.example.md` 再补全；未覆盖目标主机时先跑探测再决定 Track。
 
 ## 0.5 快速判断
 
-- 只读查看/调试：`check` 确认认证方式 → Track A 用 `run`；写文件前先看该主机 `write_root`。
+- 只读查看/调试：`check` 确认认证方式 → Track A 用 `run`；写文件默认限 `~/dsh-work`。
 - 写操作、sudo、删文件、提交作业：先给用户看命令与影响，得到确认再执行。
 - 密码/二次验证：Track B 用 GUI askpass（§3），认证后先 `echo __agent_probe__` 确认控制权。
 - 长任务：远端 `tmux`/`nohup`，超算用 `sbatch`；不要占用前台连接等它跑完。
@@ -74,9 +73,8 @@ python $ssh check gpu01 --connect-timeout 10
 多跳/跳板机：在 `~/.ssh/config` 里写 `ProxyJump`（或 `ProxyCommand`），`ssh`/`ssh_run.py`/`scp` 会自动走，
 不要手动逐跳登录或逐跳传文件；主机密钥按最终目标主机校验。
 
-下文示例里的 `/data/work` 是占位符，执行前替换成 `LOCAL_HOSTS.md` 中该主机**已确认的 `write_root`**。
-约定：`write_root` = 该主机 home 下的 `dsh-work/`（如 home 为 `/data/user` → `/data/user/dsh-work`）；
-示例里的 `<write_root>` 也按此替换。它是**写入根目录**，内部子目录划分只是推荐约定。
+下文示例里的 `/data/work`、`<write_root>` 均指该主机 home 下的 `dsh-work/`（如 home 为 `/data/user`
+→ `/data/user/dsh-work`），执行前替换为实际路径。它是**写入根目录**，内部子目录划分仅为约定。
 
 **本机实测环境（2026-12-02，换机器需重新验证）**：OpenSSH_for_Windows 9.5p2；**不支持 ControlMaster 连接复用**
 （报 `getsockname failed: Not a socket`）——不要尝试 `-o ControlMaster`，每次 `ssh` 都是新连接；
@@ -189,7 +187,7 @@ REMOTE_EOF
 ## 5. 文件传输
 
 本机只有 `scp`（无 rsync）。**传之前先确认远端目录存在、有权限、空间足够**；
-**上传/下载的远端一端必须位于该主机的 `write_root` 之下**：
+**上传/下载的远端一端默认位于 `~/dsh-work` 之下**：
 
 ```powershell
 python $ssh run myserver -- bash -lc 'df -h /data/work; ls -ld /data/work/tmp'
@@ -232,7 +230,7 @@ scp -o BatchMode=yes myserver:/data/work/out/result.csv .\result.csv
 - [ ] 目标主机认证方式已确定（`LOCAL_HOSTS.md` 或 `check`），Track 选择正确
 - [ ] 密码/2FA 主机：认证走 GUI askpass（或已转人机接力）；认证后用 `echo __agent_probe__` 确认驱动权；
       终端数已尽量少，多开有明确理由且已告知用户
-- [ ] 所有远端写入都在该主机已确认的 `write_root` 之下；没有确认时未做任何写入
+- [ ] 远端写入都在 `~/dsh-work` 之下（或在用户明确要求的指定路径）
 - [ ] 写操作、sudo、删文件、提交作业都先向用户确认并展示命令
 - [ ] 远端长任务在 tmux/nohup 中，输出写文件，轮询读取
 - [ ] 完整输出已落盘（`--log`），上下文只保留 tail
