@@ -2,7 +2,7 @@
 name: zotero-meta-calibrate
 description: 用 DSH 的联网/PDF 能力校准 Zotero 文献元数据并安全写回：导出结构化快照（默认最近 24 小时新增，可全库）→ 联网/PDF 取证与提案 → 版本锁写回 + citekey 保护 + BBT 渲染校验。当需要修复 Zotero 中作者、标题、卷期页码、摘要等元数据错误，或核查「通过标识符更新元数据」留下的错漏时使用。
 metadata:
-  version: "1.3"
+  version: "1.4"
   updated: "2026-12-02"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
@@ -17,7 +17,9 @@ metadata:
 1. **citekey 永不修改**：写回前后都用 BBT citationkey 校验（BBT 不可用时退回条目自带 `citationKey` 字段）；
    若变化，立即报告并保留 `applied-*.json` 供回滚。
 2. **只写白名单字段**：作者、标题、摘要、期刊、卷期、页码、日期、DOI、语言等（见 `zc_patch.ALLOWED_FIELDS`）。
-   绝不写 `extra`、`tags`、`citationKey`、`relations`、时间戳；绝不把字段清空（空串忽略）。
+   绝不写 `extra`、`tags`、`citationKey`、`relations`、时间戳。默认绝不清空字段（缺省/空串一律忽略）；
+   仅当提案把字段写成 `null` **且** CLI 加 `--allow-clear` 时，才允许清空白名单字段（写前确认、
+   日志保留旧值可回滚）。
 3. **版本锁**：写回提案必须带导出时的 `version`；导出后条目被改过就重新导出，不得强行覆盖。
 4. **证据优先**：没有可核对来源（PDF、Crossref、OpenAlex、出版社页面）的改动一律不改；
    `decision=keep` 也是合格结论。不得凭记忆补全作者、页码、年份。
@@ -99,6 +101,8 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261130-2300 --concurre
 
 - `fields` 只放要改的字段；`creators` 只放**完整的新作者列表**（改作者时）；`decision=keep` 可不给 fields/creators。
 - `creators` 与库内仅大小写不同时也会生效（比较区分大小写），不会被当作"无变化"静默忽略。
+- 清空字段：`"fields": {"shortTitle": null}` 表示显式清空，必须配合 `apply --allow-clear` 才生效；
+  缺该开关时忽略并告警。空串 `""` 始终只忽略（并提示改用 null），不会误清空。
 - `decision`：`update`（缺省）表示要写回，`keep` 表示核对后确认无需改动。`apply` 只写 `update`，
   跳过 `keep` 并打印计数；`decision` 其它取值会被跳过并告警。
 - `version` **必填**且必须来自导出快照（`snapshot.json` 里同 key 的 `version`）：缺 version、与快照不符、
@@ -114,7 +118,8 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261130-2300 --concurre
 python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... --dry-run
 python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... `
   --min-confidence high --only Lu2021a --fields creators
-# 其它：--skip <key/citekey> 跳过指定条目；--out DIR 另存日志；--allow-type-change 才允许改条目类型
+# 其它：--skip <key/citekey> 跳过指定条目；--out DIR 另存日志；--allow-type-change 才允许改条目类型；
+#       --allow-clear 才允许清空字段（提案里写 null 的字段）
 ```
 
 - `--dry-run` 只打印将提交的 patch；确认无误后再真正执行（会弹 Zotero 授权窗，勾选 Always Allow 后免弹）。
@@ -160,6 +165,7 @@ python $zc revert --log .tmp/.../applied-20261130-231500.json
 - [ ] 姓名扩写均有可靠来源（或保留原缩写）；OpenAlex 只用了 `raw_author_name`
 - [ ] 若修正姓名大小写，提案给出完整 creators，且写后 citekey/BBT 渲染校验均通过
 - [ ] 提案 `version` 来自快照且与写回前当前版本一致（`apply` 未报 version 不符）
+- [ ] 显式清空的字段使用 `null` + `--allow-clear`，dry-run 已确认，`applied-*.json` 保留旧值（可回滚）
 - [ ] 只写了 `decision=update` 的提案；`keep` 的提案未被写回（`apply` 输出计数）
 - [ ] `citekey` 写回前后未变（输出「citekey 校验：未变化 ✓」并注明来源；若为「跳过」则确认原因并人工核对）
 - [ ] 无 BBT 渲染异常（若有，按 §7 修库内姓名切分）

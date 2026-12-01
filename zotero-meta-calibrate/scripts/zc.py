@@ -480,6 +480,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 patch, changes, warnings = zc_patch.build_patch(
                     cur.get("data") or {}, {**p, "version": version},
                     allow_type_change=args.allow_type_change, allowed_fields=csv_set(args.fields) or None,
+                    allow_clear=args.allow_clear,
                 )
             except zc_patch.ProposalError as e:
                 skipped.append(f"{key}: 提案无效：{e}")
@@ -766,6 +767,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--min-confidence", default="low", choices=["low", "medium", "high"])
     a.add_argument("--fields", default="", help="只写这些字段（逗号分隔；creators 用 creators）")
     a.add_argument("--allow-type-change", action="store_true")
+    a.add_argument("--allow-clear", action="store_true",
+                   help="允许提案用 null 显式清空白名单字段（默认忽略空串与 null）")
     a.add_argument("--dry-run", action="store_true", help="只打印将提交的写请求")
     a.add_argument("--yes", action="store_true", help="不交互确认")
     a.set_defaults(func=cmd_apply)

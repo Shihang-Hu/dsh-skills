@@ -73,5 +73,48 @@ class CslCreatorIssuesTest(unittest.TestCase):
         self.assertTrue(zc_patch.csl_creator_issues(cur, csl))
 
 
+class ClearFieldTest(unittest.TestCase):
+    """显式清空字段：提案 null + --allow-clear 才生效；空串/缺省仍忽略。"""
+
+    def _current(self):
+        return {"key": "K", "version": 7, "itemType": "journalArticle",
+                "title": "T", "shortTitle": "A long redundant short title"}
+
+    def _proposal(self, fields):
+        return {"key": "K", "version": 7, "fields": fields}
+
+    def test_null_without_flag_is_ignored_with_warning(self):
+        patch, _, warnings = zc_patch.build_patch(self._current(), self._proposal({"shortTitle": None}))
+        self.assertNotIn("shortTitle", patch)
+        self.assertTrue(any("--allow-clear" in w for w in warnings))
+
+    def test_null_with_flag_clears_field(self):
+        patch, changes, warnings = zc_patch.build_patch(
+            self._current(), self._proposal({"shortTitle": None}), allow_clear=True)
+        self.assertEqual(patch.get("shortTitle"), "")
+        self.assertTrue(any("清空" in c for c in changes))
+        self.assertEqual(warnings, [])
+
+    def test_empty_string_ignored_even_with_flag(self):
+        patch, _, warnings = zc_patch.build_patch(
+            self._current(), self._proposal({"shortTitle": ""}), allow_clear=True)
+        self.assertNotIn("shortTitle", patch)
+        self.assertTrue(any("空串" in w for w in warnings))
+
+    def test_forbidden_field_cannot_be_cleared(self):
+        patch, _, warnings = zc_patch.build_patch(
+            self._current(), self._proposal({"extra": None}), allow_clear=True)
+        self.assertNotIn("extra", patch)
+        self.assertTrue(any("受保护字段" in w for w in warnings))
+
+    def test_clearing_empty_field_is_noop(self):
+        cur = self._current()
+        cur["shortTitle"] = ""
+        patch, changes, _ = zc_patch.build_patch(
+            cur, self._proposal({"shortTitle": None}), allow_clear=True)
+        self.assertNotIn("shortTitle", patch)
+        self.assertEqual(changes, [])
+
+
 if __name__ == "__main__":
     unittest.main()

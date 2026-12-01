@@ -109,11 +109,13 @@ class ProposalError(Exception):
 
 def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = False,
                 allowed_fields: set[str] | None = None,
-                drop_url_change: bool = True) -> tuple[dict, list[str], list[str]]:
+                drop_url_change: bool = True,
+                allow_clear: bool = False) -> tuple[dict, list[str], list[str]]:
     """按提案生成 PATCH。返回 (patch, 变更描述列表, 警告列表)。
 
     proposal 支持的键：fields{field: new}, creators（完整新列表）, itemType, evidence, confidence, notes。
-    绝不清空字段（空串忽略）；url 默认保留用户现值。
+    字段值为 null 表示"显式清空"：仅当 allow_clear=True（CLI --allow-clear）时才提交空串，
+    否则忽略并告警；缺省字段与空串一律忽略（绝不清空）。url 默认保留用户现值。
     """
     if not isinstance(proposal, dict):
         raise ProposalError("提案必须是 JSON 对象")
@@ -145,7 +147,6 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
     for f, raw in fields.items():
         if not isinstance(f, str):
             continue
-        new = str(raw if raw is not None else "").strip()
         if f in FORBIDDEN_FIELDS:
             warnings.append(f"忽略受保护字段 {f}")
             continue
@@ -155,11 +156,25 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
         if allowed_fields and f not in allowed_fields:
             warnings.append(f"忽略未启用的字段 {f}（--fields 限制）")
             continue
-        if not new:
-            continue  # 绝不清空字段
-        if f == "url" and drop_url_change and (current.get("url") or "").strip():
-            continue
         old = str(current.get(f) or "").strip()
+        if raw is None:  # 显式清空：必须同时启用 --allow-clear（两道闸）
+            if f == "url" and drop_url_change and old:
+                warnings.append("忽略 url 清空（默认保留用户现值）")
+                continue
+            if not allow_clear:
+                warnings.append(f"字段 {f} 请求清空（null），未启用 --allow-clear，已忽略")
+                continue
+            if not old:
+                continue  # 已经是空值，无需写回
+            patch[f] = ""
+            changes.append(f"{f}: {old[:80]} → (清空)")
+            continue
+        new = str(raw).strip()
+        if not new:
+            warnings.append(f"字段 {f} 为空串，已忽略（如需清空请写 null 并加 --allow-clear）")
+            continue
+        if f == "url" and drop_url_change and old:
+            continue
         if f == "DOI" and normalize_doi(old) == normalize_doi(new) and old:
             continue
         if old == new:
