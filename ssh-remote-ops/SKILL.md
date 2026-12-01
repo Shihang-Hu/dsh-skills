@@ -2,23 +2,22 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、非交互安全执行与输出治理、终端与连接尽量复用、tmux 长任务保活与断线恢复、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "1.5"
+  version: "1.6"
   updated: "2026-12-02"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
 # SSH 远程服务器操作（协议 + 确定性执行器）
 
-先把「怎么做」定死，再动手：**认证方式分类 → 选 Track → 单连接执行 → 输出落盘 → 报告**。
+先确定流程再动手：**认证方式分类 → 选 Track → 单连接执行 → 输出落盘 → 报告**。
 执行器只用标准库：`scripts/ssh_run.py`（本机 OpenSSH 客户端即可）；单元测试 `scripts/test_ssh_run.py`。
 
-## 0. 硬约束（不可商量）
+## 0. 硬约束（必须遵守）
 
-1. **连接与终端尽量复用**：同一主机优先复用已有会话/连接，不要为图省事重复开终端。
-   Track A 每次 `run` 都是新连接（本机无 ControlMaster，见 §1），复用方式是**把相关命令合并进一次 `run`**；
-   需要持久 shell 时在终端里常驻 ssh（配合远端 tmux）。
-   任务确实需要（并行盯日志、同时交互多个作业、隧道与 shell 并存等）时可以多开，说明理由即可。
-   **密码/二次验证主机每多开一次连接就多一次密码 + 验证码**：默认只开一个，确需多开先告知用户。
+1. **复用优先**：同一主机优先复用已有会话/连接，不要重复开终端。Track A 每次 `run` 都是新连接
+   （本机无 ControlMaster，见 §1），因此应把相关命令合并进一次 `run`；需要持久 shell 时在终端里
+   常驻 ssh（配合远端 tmux）。任务确需多开（并行盯日志、交互多个作业、隧道与 shell 并存等）时，
+   说明理由即可；密码/二次验证主机每多开一次就多一次密码 + 验证码，默认只开一个，确需多开先告知用户。
 2. **认证归用户**：绝不代输密码/验证码，不把凭证写进命令、环境变量、脚本、聊天或日志；
    不用 `sshpass`/`expect`/自动化填表。密码主机只能走人工认证：§3 的 GUI askpass（推荐），
    或回退时由用户在本终端手输。
@@ -61,7 +60,7 @@ python $ssh check gpu01 --connect-timeout 10
 |---|---|---|
 | `key_ok` | 密钥认证可用 | Track A |
 | `needs_interactive` | 需要密码/二次验证 | Track B |
-| `publickey_rejected` | 只拒绝密钥，未开放密码 | 确认公钥是否已加入远端 `authorized_keys` |
+| `publickey_rejected` | 密钥被拒且服务器未提供密码/键盘交互 | 确认公钥已加入远端 `authorized_keys` |
 | `missing_identity` | 配置里的私钥文件不存在 | 让用户修复 `IdentityFile` 路径或补回密钥 |
 | `hostkey` | 主机密钥与 `known_hosts` 不一致 | **停止**，报告用户（重装或中间人） |
 | `dns` / `network` / `timeout` | 网络/解析问题 | 检查 VPN、DNS、端口、fail2ban |
@@ -73,8 +72,8 @@ python $ssh check gpu01 --connect-timeout 10
 多跳/跳板机：在 `~/.ssh/config` 里写 `ProxyJump`（或 `ProxyCommand`），`ssh`/`ssh_run.py`/`scp` 会自动走，
 不要手动逐跳登录或逐跳传文件；主机密钥按最终目标主机校验。
 
-下文示例里的 `/data/work`、`<write_root>` 均指该主机 home 下的 `dsh-work/`（如 home 为 `/data/user`
-→ `/data/user/dsh-work`），执行前替换为实际路径。它是**写入根目录**，内部子目录划分仅为约定。
+下文示例里的 `<write_root>` 指该主机 home 下的 `dsh-work/`（如 home 为 `/data/user` 时为
+`/data/user/dsh-work`），执行前替换为实际路径；其内部子目录划分仅为约定。
 
 **本机实测环境（2026-12-02，换机器需重新验证）**：OpenSSH_for_Windows 9.5p2；**不支持 ControlMaster 连接复用**
 （报 `getsockname failed: Not a socket`）——不要尝试 `-o ControlMaster`，每次 `ssh` 都是新连接；
@@ -85,7 +84,7 @@ python $ssh check gpu01 --connect-timeout 10
 
 ```powershell
 python $ssh run gpu01 --log .tmp\job\ssh.log -- bash -lc 'hostname; nvidia-smi -L'
-python $ssh run myserver --timeout 60 -- bash -lc 'cd /data/work/proj && make -j8'
+python $ssh run myserver --timeout 60 -- bash -lc 'cd <write_root>/proj && make -j8'
 python $ssh run myserver --dry-run -- bash -lc 'ls -l ~'      # 打印将执行的 ssh 命令行（POSIX 引号，仅供核对）
 ```
 
@@ -94,7 +93,7 @@ python $ssh run myserver --dry-run -- bash -lc 'ls -l ~'      # 打印将执行�
 - 远端命令一律放在 `--` 之后，作为 **argv** 传入。本地 PowerShell 不要手写嵌套引号：
   脚本用 `shlex.join` 生成远端命令，`$HOME`、空格、单引号、通配符都会安全转义。
   需要登录环境（`module load`、conda）时用 `-- bash -lc '...'`，否则直接 `-- cmd args`。
-- 一次连接跑完一组相关命令（`bash -lc 'cd x && cmd1 && cmd2'`），不要为每一步开新连接。
+- 一次连接内跑完一组相关命令（如 `bash -lc 'cd x && cmd1 && cmd2'`）。
 - 默认不申请 TTY；确需 TTY 的命令加 `--tty`（不要用它做密码认证）。
 - 退出码：远端命令的退出码原样返回；`124` = 本地超时（**远端进程可能仍在运行**，改用 tmux/nohup）；
   `255` = ssh 自身失败（连接/认证/主机密钥），脚本会打印中文提示。
@@ -108,19 +107,19 @@ python $ssh run myserver --dry-run -- bash -lc 'ls -l ~'      # 打印将执行�
 
 触发：`check` 返回 `needs_interactive`（stderr 含 `password`/`keyboard-interactive`）。
 **目标：认证在独立置顶窗口完成，认证后侧栏终端仍归 agent 控制。**
-默认一次连接、一个终端；2FA 主机每多开一次就多一次密码+验证码，确需多开先告知用户。
+默认一次连接、一个终端；多开的认证代价见 §0 第 1 条。
 
 ### 3.1 首次准备：编译 GUI 口令助手（Windows，一次）
 
 ```powershell
 python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
-# 输出 %LOCALAPPDATA%\dsh\ssh-askpass\askpass.exe（本机 2026-12-02 已编译，路径固定）
+# 输出 %LOCALAPPDATA%\dsh\ssh-askpass\askpass.exe（本机 2026-12-02 已编译；换机需重跑本脚本）
 ```
 
 原理：本机 OpenSSH 9.5p2 支持 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE`（实测）。设为 `force`
 后 ssh 不再从终端读密码，而是调用该助手弹窗；用户按键只进弹窗、不进 DSH 终端，
 因此终端控制权不会转移（实测：认证后仍能 `terminal_send`）。助手不含凭证、不写日志。
-窗口标题为「SSH 认证」：密码提示会遮码，验证码提示不遮码；输错/取消会由 ssh 重新请求或判定认证失败。
+窗口标题为「SSH 认证」：密码提示遮码，验证码提示不遮码；输错或取消时 ssh 会重新请求或判定认证失败。
 **只使用本仓库源码编译出的 `askpass.exe`**：不要用来源不明或他人拷贝的助手（同用户权限下可被替换截获口令）；
 若 `askpass.exe` 不存在，先重跑本脚本编译。
 
@@ -137,7 +136,7 @@ python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
    ssh <别名>
    ```
 
-4. 桌面会弹出置顶「SSH 认证」窗口，先后要求密码与 Authenticator 验证码；请用户在弹窗里输入
+4. 桌面会弹出置顶「SSH 认证」窗口，先后要求密码与动态验证码（TOTP）；请用户在弹窗里输入
    （不要发到聊天、不要代输）。窗口内容不落盘、不进日志。
 5. 登录后提示符出现在终端里；`terminal_send` 发 `echo __agent_probe__` 确认控制权仍在 agent。
    若返回 `The user has taken over this terminal; ...`，说明用户曾在该终端里敲键（或走了手工输入），
@@ -162,11 +161,10 @@ df -h .
 REMOTE_EOF
 ```
 
-断线与恢复：连接断了不要新开终端；在同一终端重新 `ssh` 或 `tmux attach -t work`。
+断线恢复：不要新开终端；在同一终端重新 `ssh` 或 `tmux attach -t work`。
 若必须重新认证，告诉用户只需再登录这一次，且之后继续用同一终端。
 
-禁止：把密码/验证码写进任何命令或文件；用 `sshpass`/`expect`/UI 自动化；为图方便反复开终端
-（确需多开时先说明会多一次认证）。
+禁止：凭证进命令或文件；用 `sshpass`/`expect`/UI 自动化；为省事反复开终端（多开代价见 §0 第 1 条）。
 进阶（需用户明确同意，默认不做）：安装 WSL 后用 WSL 的 ssh + ControlMaster 可做到「一次认证、多条自动复用」，
 这属于系统级改动，必须先征得用户同意。
 
@@ -175,39 +173,39 @@ REMOTE_EOF
 - 远端长任务永远放进 `tmux`（或 `nohup ... > log 2>&1 &`），不要依赖 SSH 连接存活。
 - Track B 终端里的长命令不要在前台死等：`terminal_send(..., run_in_background: true)` 后用
   `job_output` 轮询；或远端 `nohup`/`tmux` 后立刻返回，再用短命令查日志。
-- **超算/共享登录节点**（如 USTC 瀚海、NSCC 等）：禁止在登录节点跑计算，必须用 `sbatch` 提交作业；
+- **超算/共享登录节点**（如 USTC 瀚海、NSCC）：禁止在登录节点跑计算，必须用 `sbatch` 提交作业；
   提交时按集群要求指定分区/qos/`--mem`；登录节点只做文件操作、看队列（`sinfo`、`squeue -u $USER`）。
 - Track A 启动长任务（**避免嵌套引号**，推荐 nohup 或先落远端脚本）：
   `run HOST -- bash -lc 'nohup python <write_root>/proj/run.py > <write_root>/logs/run.log 2>&1 & echo $!'`
   需要可 attach 时：先把启动逻辑写成远端脚本 `<write_root>/proj/run.sh`，再
   `run HOST -- bash -lc 'tmux new -d -s job <write_root>/proj/run.sh'`。
 - 轮询：`run HOST -- bash -lc 'tail -n 20 <write_root>/logs/run.log; ls -l <write_root>/proj/out'`，一次连接查多项。
-- 结束/清理：确认退出码与产物再删临时文件；`tmux kill-session -t job` 属于写操作，按 §0.3 确认。
+- 结束/清理：确认退出码与产物再删临时文件；`tmux kill-session -t job` 属于写操作，按 §0 第 3 条确认。
 
 ## 5. 文件传输
 
-本机只有 `scp`（无 rsync）。**传之前先确认远端目录存在、有权限、空间足够**；
+本机只有 `scp`（无 rsync）。传输前确认远端目录存在、权限与空间充足；
 **上传/下载的远端一端默认位于 `~/dsh-work` 之下**：
 
 ```powershell
-python $ssh run myserver -- bash -lc 'df -h /data/work; ls -ld /data/work/tmp'
-scp -o BatchMode=yes .\local.csv myserver:/data/work/tmp/
+python $ssh run myserver -- bash -lc 'df -h <write_root>; ls -ld <write_root>/tmp'
+scp -o BatchMode=yes .\local.csv myserver:<write_root>/tmp/
 # 下载
-scp -o BatchMode=yes myserver:/data/work/out/result.csv .\result.csv
+scp -o BatchMode=yes myserver:<write_root>/out/result.csv .\result.csv
 ```
 
 - 覆盖已有文件、删除远端文件前先确认；大文件传完用 `Get-FileHash` 与远端 `sha256sum` 对比。
 - 小文件不新开连接：`run HOST --stdin-file .\data.csv -- bash -lc 'cat > <write_root>/tmp/data.csv'`。
-- 方向别写反：`scp 本地 宿主:远端路径`；`-r` 递归。
-- 密码/二次验证主机**默认不用** scp/新连接：会再触发一次密码 + 验证码。小文件用 Track B 会话内的
-  `base64 -d > file <<'EOF' ... EOF` 粘贴块；大文件先问用户方案（确需 scp 时在已认证终端里
-  再认证一次，先征得用户同意）。
+- 方向不要写反：`scp 本地 宿主:远端路径`；`-r` 递归。
+- 密码/二次验证主机**默认不用** scp（新建连接会再触发一次密码 + 验证码）。小文件在 Track B 会话内用
+  `base64 -d > file <<'EOF' ... EOF` 粘贴块；大文件先问用户方案（确需 scp 时在已认证终端里再认证一次）。
 
 ## 6. 端口转发
 
-- Track A 主机：`ssh -N -L 8888:localhost:8888 myserver`，用 `pwsh` 后台任务跑，记录 job id；
-  加 `-o ExitOnForwardFailure=yes`；用完 `job_kill` 结束后台任务（本机无 mux，不要用 `ssh -O`）。
-- 本机无 ControlMaster：每条隧道都是独立连接；Track B 主机不要为此再建连接。
+- Track A 主机：`ssh -N -L 8888:localhost:8888 myserver`，用 `pwsh` 后台任务运行并记录 job id；
+  加 `-o ExitOnForwardFailure=yes`；用完 `job_kill` 结束。本机无 ControlMaster，每条隧道都是独立连接，
+  不要用 `ssh -O`。
+- Track B 主机不要为隧道再建连接。
 - 不要 `-R` 把内网/本机服务暴露到公网；确需反向隧道先向用户说明风险。
 
 ## 7. 故障排查
@@ -223,12 +221,12 @@ scp -o BatchMode=yes myserver:/data/work/out/result.csv .\result.csv
 | 弹窗里输错密码/验证码 | ssh 会重新弹窗或判定失败；连续失败累计到 sshd/堡垒机限制前停手，向用户确认 |
 | 命令挂住无输出 | 远端在等 stdin/密码/TTY；`--tty`、`sudo -n`、加 `--timeout`，或改用 tmux 启动 |
 | 中文乱码 | 远端 `LANG=C.UTF-8`；PowerShell 侧输出用 UTF-8（脚本已处理） |
-| 连接很慢 | 首次连接慢/网络差；`check` 的 `elapsed_s` 可作参考，别据此判断故障 |
+| 连接很慢 | 首次连接慢/网络差；`check` 的 `elapsed_s` 可作参考，但不要仅凭它判断故障 |
 
 ## 8. 自检清单
 
 - [ ] 目标主机认证方式已确定（`LOCAL_HOSTS.md` 或 `check`），Track 选择正确
-- [ ] 密码/2FA 主机：认证走 GUI askpass（或已转人机接力）；认证后用 `echo __agent_probe__` 确认驱动权；
+- [ ] 密码/二次验证主机：认证走 GUI askpass（或已转人机接力）；认证后用 `echo __agent_probe__` 确认控制权；
       终端数已尽量少，多开有明确理由且已告知用户
 - [ ] 远端写入都在 `~/dsh-work` 之下（或在用户明确要求的指定路径）
 - [ ] 写操作、sudo、删文件、提交作业都先向用户确认并展示命令
