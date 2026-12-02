@@ -9,13 +9,13 @@
 | `myhost` | 密钥认证的服务器（Track A） | 密钥可用 | `~/dsh-work` |
 | `myhost-2fa` | 密码 + 二次验证的服务器（Track B，见 SKILL.md §3） | `needs_interactive` | `~/dsh-work` |
 
-`write_root` = 主机 home 下的 `dsh-work/`，即 `~/dsh-work`；home 路径未确认前按只读处理。
+`write_root` = 主机 home 下的 `dsh-work/`，即 `~/dsh-work`；站点 scratch/work 路径记在备注列备查，写入时按「`write_root` 之外」规则确认。home 路径未确认前按只读处理。
 
 ## 写入边界
 
-1. 服务器默认可读；写入限定在 `~/dsh-work` 之下，路径任意。
-2. 用户明确要求时，可写 `~/dsh-work` 之外的指定路径，但须先展示具体路径与影响。
-3. 大文件写入前先 `df -h ~/dsh-work`；传完用 `sha256sum` 与本地 `Get-FileHash` 对比。
+1. 服务器默认可读；写入限定在 `write_root`（= `~/dsh-work`）之下，路径任意。
+2. 用户明确要求时，可写 `write_root` 之外的指定路径，但须先展示具体路径与影响。
+3. 创建与权限、空间/配额、清理等细则见 `SKILL.md` §0 第 4 条。
 
 ## 使用约定
 
