@@ -2,22 +2,22 @@
 name: zotero-meta-calibrate
 description: 用 DSH 的联网/PDF 能力校准 Zotero 文献元数据并安全写回：导出结构化快照（默认最近 24 小时新增，可全库）→ 联网/PDF 取证与提案 → 版本锁写回 + citekey 保护 + BBT 渲染校验。当需要修复 Zotero 中作者、标题、卷期页码、摘要等元数据错误，或核查「通过标识符更新元数据」留下的错漏时使用。
 metadata:
-  version: "1.5"
+  version: "1.6"
   updated: "2026-12-02"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
 # Zotero 元数据校准（DSH 主导取证 + 确定性 IO）
 
-本技能把「判断」交给 DSH（可联网、抓页面、读 PDF、派子代理），把「IO」交给 `scripts/` 下的确定性脚本（stdlib-only，`python` 直接运行）。三步：**导出 → 校准 → 写回**。
+本技能把「判断」交给 DSH（联网、抓页面、读 PDF、派子代理），「IO」交给 `scripts/` 下的确定性脚本（stdlib-only，`python` 直接运行）。三步：**导出 → 校准 → 写回**。
 
 ## 0. 硬约束（不可商量）
 
 1. **citekey 永不修改**：写回前后都用 BBT citationkey 校验（BBT 不可用时退回条目自带 `citationKey` 字段）；若变化，立即报告并保留 `applied-*.json` 供回滚。
-2. **只写白名单字段**：作者、标题、摘要、期刊、卷期、页码、日期、DOI、语言等（见 `zc_patch.ALLOWED_FIELDS`）。绝不写 `extra`、`tags`、`citationKey`、`relations`、时间戳。默认绝不清空字段（缺省/空串一律忽略）；仅当提案把字段写成 `null` **且** `apply` 加 `--allow-clear` 时，才允许清空白名单字段（写前确认；日志保留旧值，可回滚）。
+2. **只写白名单字段**：作者、标题、摘要、期刊、卷期、页码、日期、DOI、语言等（见 `zc_patch.ALLOWED_FIELDS`），绝不写 `extra`、`tags`、`citationKey`、`relations`、时间戳。默认不清空字段（缺省/空串忽略）；仅当提案写 `null` **且** `apply` 加 `--allow-clear` 时才允许清空（写前确认；日志保留旧值，可回滚）。
 3. **版本锁**：写回提案必须带导出时的 `version`；导出后条目被改过就重新导出，不得强行覆盖。
 4. **证据优先**：没有可核对来源（PDF、Crossref、OpenAlex、出版社页面）的改动一律不改；`decision=keep` 也是合格结论。不得凭记忆补全作者、页码、年份。
-5. **姓名可以扩写**：有可靠来源（出版方原始串、ORCID 等）时允许把缩写扩写为全名；但不得凭空补全，只有「确有错误」才必须改（错拼、姓/名颠倒、漏作者、多余 token）。姓名大小写（如德文前缀 `von`/`van` 的小写）属于可写差异：提案显式给出完整 creators 时，即使只有大小写不同也会写回。
+5. **姓名可以扩写**：有可靠来源（出版方原始串、ORCID 等）时允许缩写扩写为全名；不得凭空补全，只有「确有错误」才必须改（错拼、姓/名颠倒、漏作者、多余 token）。姓名大小写（如德文 `von`/`van` 前缀小写）属可写差异：提案给出完整 creators 时，仅大小写不同也会写回。
 6. 写入前必须让用户看到 diff 并确认；`--yes` 只在用户明确同意后使用。
 
 ## 1. 导出（只读）
@@ -30,9 +30,9 @@ python $zc export --out .tmp/zotero-calibrate-20261130-2300          # 默认：
 # 不含 PDF：--no-pdf   PDF 页数：--pdf-pages 2   每篇文本上限：--pdf-chars 6000
 ```
 
-`--types` 是过滤器，与「最近 24h 新增」叠加；要全库按类型导出请同时给 `--all`。显式选了 `--citekeys/--keys` 却匹配 0 条时，命令以非零退出并提示（多为拼写或 BBT 不可用）。
+`--types` 与「最近 24h 新增」叠加；全库按类型导出需同时给 `--all`。显式给了 `--citekeys/--keys` 却匹配 0 条时以非零退出（多为拼写或 BBT 不可用）。
 
-产物：`snapshot.json`（条目全字段、`citekey`、`pdf.path`、`pdf_text` 前 2 页、`suspect_reasons`、`collections`）与 `index.md`（总览表）。**导出同时是写前备份**，不要删除该目录。
+产物：`snapshot.json`（全字段、`citekey`、`pdf.path`、`pdf_text` 前 2 页、`suspect_reasons`、`collections`）与 `index.md`（总览表）。**导出即写前备份**，不要删除。
 
 ## 2. 预检（可选，强烈建议）
 
@@ -41,23 +41,23 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261130-2300 --concurre
 # 只预检某条：--only Lu2021a    另存目录：--out DIR    不查 arXiv：--no-arxiv
 ```
 
-产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的作者、题名、卷期页、日期等，以及 `hints`（确定性差异提示）和 `style_diffs`（仅缩写/全名风格差异，**不强制改写**）。`hints` 只是线索，不是结论；OpenAlex 姓名一律看 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据。hints **不比较姓名内部顺序**（姓/名颠倒需人工核对）。
+产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的作者、题名、卷期页、日期，以及 `hints`（确定性差异提示）和 `style_diffs`（仅缩写/全名差异，**不强制改写**）。`hints` 只是线索；OpenAlex 姓名只看 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据。hints **不比较姓名内部顺序**（姓/名颠倒需人工核对）。
 
 ## 3. 校准（DSH 主导）
 
 对每条待校准条目：
 
 1. 从 `snapshot.json` 取当前元数据、`pdf_text`，从 `evidence.json` 取来源数据与 hints。
-2. **取证**：优先读 PDF 首页（`pdf.path`，用 `pdftotext -enc UTF-8 -f 1 -l 2`；可参考 `paper-translation` 技能的用法）；再用 Crossref/OpenAlex/出版社页面/arXiv 交叉核对。注意 `pdf_text` 为空时明确记录「无 PDF 证据」。
+2. **取证**：优先读 PDF 首页（`pdf.path`，用 `pdftotext -enc UTF-8 -f 1 -l 2`；用法见 `paper-translation` 技能），再用 Crossref/OpenAlex/出版社页面/arXiv 交叉核对。`pdf_text` 为空时明确记录「无 PDF 证据」。
 3. **判定**：逐字段给出结论；只改有证据的错误。判定优先级：PDF 首页 > 出版社/Crossref > OpenAlex > 其他。
-4. **写提案**：`proposals/<citekey>.json`（格式见 §4）。多条时用 workflow 工具按条目并行分派，每个子代理只写自己的文件；不要并发写同一个文件。
+4. **写提案**：`proposals/<citekey>.json`（格式见 §4）。多条时用 workflow 工具按条目并行分派，子代理各写自己的文件，不要并发写同一文件。
 
-姓名纪律（历史教训，务必遵守）：
+姓名纪律（务必遵守）：
 
-- OpenAlex `display_name` 可能把消歧后的别名写进名字（例：`Ning Kang` 被显示成 `Ning bo Kang`），只能用 `raw_author_name`；多一个 token 未必是「全名」。
+- OpenAlex `display_name` 可能混入消歧别名（例：`Ning Kang` → `Ning bo Kang`），只能用 `raw_author_name`；多一个 token 未必是「全名」。
 - 缩写扩写可以接受：`P. L.` → `Philip L.` 之类，只要有可靠来源能确认全名就允许；确认不了就保留原缩写，不要猜。
-- 改作者前先评估 BBT 的渲染：库内 `firstName` 含多个 token（如 `Ning bo`）时，BBT 可能把 family 切成 `bo Kang`，导致导出的 `.bib` 作者字段错误；`apply` 会在写后校验并报告。
-- 大小写修正（如 `Von Stechow` → `von Stechow`）可以写回：`creators_equal` 默认区分大小写（只做 NFC + 空白折叠），提案须给出完整作者列表；写后仍会做 citekey 与 BBT 渲染校验。
+- 改作者前评估 BBT 渲染：库内 `firstName` 多 token（如 `Ning bo`）时，BBT 可能把 family 切成 `bo Kang`，导致 `.bib` 作者字段错误；`apply` 写后校验并报告。
+- 大小写修正（如 `Von Stechow` → `von Stechow`）可写回：`creators_equal` 默认区分大小写（仅 NFC + 空白折叠），提案须给完整作者列表；写后仍做 citekey 与 BBT 渲染校验。
 - 不要改 `title` 的大小写风格（句首大写 vs 标题式大写由 linter 管）。
 
 ## 4. 提案格式
@@ -83,10 +83,10 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261130-2300 --concurre
 
 - `fields` 只放要改的字段；`creators` 只放**完整的新作者列表**（改作者时）；`decision=keep` 可不给 fields/creators。
 - `creators` 与库内仅大小写不同时也会生效（比较区分大小写），不会被当作「无变化」静默忽略。
-- 清空字段：`"fields": {"shortTitle": null}` 表示显式清空，必须配合 `apply --allow-clear` 才生效；缺该开关时忽略并告警。空串 `""` 始终只忽略（并提示改用 null），不会误清空。
+- 清空字段：`"fields": {"shortTitle": null}` 表示显式清空，必须配合 `apply --allow-clear`；缺该开关时忽略并告警。空串 `""` 始终只忽略（并提示改用 null），不会误清空。
 - `decision`：`update`（缺省）表示要写回，`keep` 表示核对后确认无需改动。`apply` 只写 `update`，跳过 `keep` 并打印计数；`decision` 其它取值会被跳过并告警。
-- `version` **必填**且必须来自导出快照（`snapshot.json` 里同 key 的 `version`）：缺 version、与快照不符、或与 Zotero 当前版本不符的提案都会被跳过（版本锁）；给了 `--run` 时还会校验条目属于该批次快照。
-- `evidence[].source` 写实际抓取的 URL；`quote` 写原文片段。不得虚构来源。缺 `evidence` 且缺 `notes` 的提案，`apply` 会打印「无来源可追溯」警告（硬约束 §0.4），并记入写回日志。
+- `version` **必填**且必须来自导出快照（`snapshot.json` 同 key 的 `version`）：缺 version、与快照不符、或与 Zotero 当前版本不符的提案都会被跳过（版本锁）；给了 `--run` 时还校验条目属于该批次快照。
+- `evidence[].source` 写实际抓取的 URL；`quote` 写原文片段。不得虚构来源。缺 `evidence` 且缺 `notes` 的提案，`apply` 会打印「无来源可追溯」警告（§0.4），并记入日志。
 - `confidence`：`high`（有权威来源直接支持）/`medium`（来源冲突或需人工确认）/`low`（存疑，建议 keep）。
 - `--fields` 同时约束 `creators`：只有 `--fields` 里写了 `creators` 才会写作者列表。
 
@@ -101,8 +101,8 @@ python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... `
 ```
 
 - `--dry-run` 只打印将提交的 patch；确认无误后再真正执行（会弹 Zotero 授权窗，勾选 Always Allow 后免弹）。BBT 不可用时，dry-run 会提示 citekey 保护已改用 Zotero `citationKey` 字段兜底、渲染校验已跳过。
-- 写后用重读条目、citekey 比对、Better CSL JSON 渲染校验（按 author/editor 角色比对姓名切分）三重校验；异常会打印并写入日志。`von`/`van`/`de` 等前缀按 CSL `non-dropping-particle` 拼回 family 后比较，不会把粒子姓名误报为切分异常；仅真实切分/编码错误才报告。
-- 有失败条目、字段写后校验异常、citekey 变化或渲染异常时，退出码为 1（正常为 0）。部分失败时提示「写回已部分完成」，重试只需为失败条目重新生成提案。
+- 写后做三重校验：重读条目、citekey 比对、Better CSL JSON 渲染（按 author/editor 角色比对姓名切分）；异常打印并写入日志。`von`/`van`/`de` 等前缀按 CSL `non-dropping-particle` 拼回 family 后比较，不会误报粒子姓名；仅真实切分/编码错误才报告。
+- 有失败条目、写后校验异常、citekey 变化或渲染异常时退出码为 1（正常 0）。部分失败提示「写回已部分完成」，重试只需为失败条目重新生成提案。
 - 任何写回中断（网络、Zotero 重启、412/401 重试失败）都会先落盘部分日志（`status: failed` + 已记录旧值），仍可用 `revert --log` 回滚已写入的条目。
 - 每次写回生成 `applied-<时间戳>.json`（含旧值、写后 version、warnings）与 `apply-report.json`，**不要删除**。
 
@@ -114,7 +114,7 @@ python $zc revert --log .tmp/.../applied-20261130-231500.json --dry-run
 python $zc revert --log .tmp/.../applied-20261130-231500.json
 ```
 
-- 回滚前先比对「当前 version」与日志里的 `versions_after`（写后版本）：不一致说明写回后又被改过，**跳过该条并告警**；旧日志没有该字段时退回逐字段比对（DOI/页码等做归一化，容忍 Zotero 侧归一化差异）。
+- 回滚前比对「当前 version」与日志 `versions_after`（写后版本）：不一致说明写回后又被改过，**跳过该条并告警**；旧日志无该字段时退回逐字段比对（DOI/页码等归一化，容忍 Zotero 侧归一化差异）。
 - 避免回滚覆盖人工修正；仍要强制回滚需先手工核对，再用日志里的 `old` 处理。
 - 回滚也能还原 `--allow-type-change` 造成的 `itemType` 变更。
 - 产物 `reverted-<时间戳>.json`；有失败条目、或有条目被跳过而没回滚任何内容时，退出码为 1。
