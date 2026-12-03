@@ -1,0 +1,21 @@
+#!/bin/sh
+# 可选的本地提交前钩子：每次 git commit 前跑一遍轻量结构自检（不跑单测）。
+#
+# 启用: git config core.hooksPath .githooks
+# 停用: git config --unset core.hooksPath
+# 跳过: git commit --no-verify
+#
+# 依赖: PATH 中可用的 python；找不到时只提示并放行，避免阻塞提交。
+
+if ! command -v python >/dev/null 2>&1; then
+    echo "pre-commit: 未找到 python，跳过仓库自检" >&2
+    exit 0
+fi
+
+python tools/check_skills.py
+status=$?
+if [ "$status" -ne 0 ]; then
+    echo "pre-commit: 仓库自检未通过（这里只跑结构校验；完整单测用 python tools/check_skills.py --tests）" >&2
+    echo "pre-commit: 修正后重新提交，或 git commit --no-verify 跳过本次检查" >&2
+    exit "$status"
+fi
