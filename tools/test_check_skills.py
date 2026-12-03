@@ -1,0 +1,173 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""tools/check_skills.py 自身的单测：用临时仓库覆盖主要校验分支。
+
+运行: python -m unittest discover -s tools -p "test_*.py"
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import check_skills  # noqa: E402
+
+
+def frontmatter(name: str = "demo", description: str = "演示技能",
+                extra: str = "") -> str:
+    return f"---\nname: {name}\ndescription: {description}\n{extra}---\n"
+
+
+class CheckSkillsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="dsh-check-")
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.skill = self.root / "demo"
+        (self.skill / "scripts").mkdir(parents=True)
+        (self.skill / "scripts" / "run.py").write_text(
+            "def main():\n    pass\n", encoding="utf-8")
+        (self.skill / "SKILL.md").write_text(
+            frontmatter() + "# demo\n\n运行 `scripts/run.py`。\n", encoding="utf-8")
+        (self.root / "README.md").write_text(
+            "| 技能 | 说明 |\n|---|---|\n| [demo](demo/SKILL.md) | 演示 |\n",
+            encoding="utf-8")
+
+    def run_main(self, *argv: str) -> tuple[int, str]:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = check_skills.main(["--root", str(self.root), *argv])
+        return code, buf.getvalue()
+
+    def write_skill(self, body: str) -> None:
+        (self.skill / "SKILL.md").write_text(body, encoding="utf-8")
+
+    # ---- 通过路径 ----
+    def test_valid_repo_passes(self):
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("✔ demo", out)
+        self.assertIn("✔ README", out)
+        self.assertIn("全部通过", out)
+
+    def test_imported_script_is_not_dead(self):
+        (self.skill / "scripts" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+        (self.skill / "scripts" / "run.py").write_text("import helper\n", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_parse_frontmatter_ignores_nested_keys(self):
+        fields = check_skills.parse_frontmatter(
+            "---\nname: demo\ndescription: 演示\nmetadata:\n  nested: 1\n---\n# x\n")
+        self.assertEqual(fields["name"], "demo")
+        self.assertNotIn("nested", fields)
+
+    # ---- 结构失败 ----
+    def test_missing_skill_md_fails(self):
+        (self.skill / "SKILL.md").unlink()
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("缺少 SKILL.md", out)
+
+    def test_legacy_frontmatter_key_fails(self):
+        self.write_skill(frontmatter(extra="disableModelInvocation: true\n")
+                         + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("旧字段", out)
+
+    def test_unknown_frontmatter_key_fails(self):
+        self.write_skill(frontmatter(extra="license: MIT\n") + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("未知 frontmatter 字段", out)
+
+    def test_name_directory_mismatch_fails(self):
+        self.write_skill(frontmatter(name="other") + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("不一致", out)
+
+    def test_name_not_kebab_fails(self):
+        self.write_skill(frontmatter(name="Demo") + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("kebab-case", out)
+
+    def test_description_over_limit_fails(self):
+        self.write_skill(frontmatter(description="x" * 501) + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("500", out)
+
+    def test_missing_referenced_script_fails(self):
+        self.write_skill(frontmatter()
+                         + "运行 `scripts/run.py` 与 `scripts/ghost.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("scripts/ghost.py", out)
+
+    def test_dead_script_fails(self):
+        (self.skill / "scripts" / "orphan.py").write_text("x = 1\n", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("orphan.py", out)
+        self.assertIn("死脚本", out)
+
+    def test_syntax_error_fails(self):
+        (self.skill / "scripts" / "run.py").write_text("def broken(:\n", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("语法错误", out)
+
+    def test_non_utf8_skill_md_reported(self):
+        (self.skill / "SKILL.md").write_bytes(b"---\nname: demo\n---\n\xff\xfe")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("UTF-8", out)
+
+    def test_non_utf8_script_reported(self):
+        (self.skill / "scripts" / "run.py").write_bytes(b"\xff\xfe\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("UTF-8", out)
+
+    # ---- README ----
+    def test_readme_missing_skill_fails(self):
+        (self.root / "README.md").write_text("| 技能 |\n|---|\n", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("未列出", out)
+
+    def test_readme_unknown_skill_fails(self):
+        (self.root / "README.md").write_text(
+            "| [demo](demo/SKILL.md) | 演示 |\n"
+            "| [ghost](ghost/SKILL.md) | 幽灵 |\n", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("不存在的技能目录", out)
+
+    # ---- --tests ----
+    def test_tests_flag_runs_skill_tests(self):
+        (self.skill / "scripts" / "test_ok.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_ok(self):\n        self.assertTrue(True)\n",
+            encoding="utf-8")
+        code, out = self.run_main("--tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("单测 demo: 1 个测试通过", out)
+
+    def test_zero_discovered_tests_fail(self):
+        (self.skill / "scripts" / "test_empty.py").write_text("x = 1\n", encoding="utf-8")
+        ok, detail = check_skills.run_tests(self.skill)
+        self.assertFalse(ok)
+        self.assertIn("未收集到", detail)
+
+
+if __name__ == "__main__":
+    unittest.main()

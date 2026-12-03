@@ -18,8 +18,10 @@
   6. SKILL.md 里写到的 `scripts/<文件>` 必须真实存在；
   7. scripts/ 下的脚本应在 SKILL.md 里被提到，或被同目录其他脚本 import（否则疑似死脚本；
      test_*.py 是单测，豁免此项）；
-  8. README.md 的技能表须覆盖全部技能，且不链接不存在的技能。
-  --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装）。
+  8. README.md 的技能表须覆盖全部技能，且不链接不存在的技能；
+  9. 被检查的文本文件（SKILL.md、scripts/*.py）必须是合法 UTF-8，否则只报问题而不崩溃。
+  --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装），
+  且每个技能的 test_*.py 必须至少收集到 1 个测试（防止测试写坏后静默通过）。
 
 退出码: 全部通过 0，否则 1。仅用标准库；frontmatter 只解析顶层 key（本仓库不使用块标量）。
 """
@@ -69,7 +71,10 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
 def check_skill(skill_dir: Path) -> list[str]:
     issues: list[str] = []
     skill_md = skill_dir / "SKILL.md"
-    text = skill_md.read_text(encoding="utf-8")
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        return [f"SKILL.md 不是合法 UTF-8，DSH 无法加载: {exc}"]
     fields = parse_frontmatter(text)
     if fields is None:
         return ["SKILL.md 缺少 --- 包裹的 YAML frontmatter（该技能不会出现在目录中）"]
@@ -90,9 +95,16 @@ def check_skill(skill_dir: Path) -> list[str]:
         elif key not in ALLOWED_KEYS:
             issues.append(f"未知 frontmatter 字段 {key!r}（DSH 不会使用；如属笔误请删除）")
     scripts = sorted((skill_dir / "scripts").glob("*.py"))
+    sources: dict[Path, str] = {}
     for script in scripts:
         try:
-            compile(script.read_text(encoding="utf-8"), str(script), "exec")
+            source = script.read_text(encoding="utf-8")
+        except UnicodeDecodeError as exc:
+            issues.append(f"{script.name} 不是合法 UTF-8，无法编译: {exc}")
+            continue
+        sources[script] = source
+        try:
+            compile(source, str(script), "exec")
         except SyntaxError as exc:
             issues.append(f"{script.name} 语法错误: {exc}")
     referenced = set(SCRIPT_REF.findall(text))
@@ -100,9 +112,9 @@ def check_skill(skill_dir: Path) -> list[str]:
     for ref in sorted(referenced - existing):
         issues.append(f"SKILL.md 引用了不存在的脚本 scripts/{ref}")
     imported: set[str] = set()
-    for script in scripts:
+    for source in sources.values():
         for module in re.findall(r"^\s*(?:from|import)\s+([A-Za-z_][\w.]*)",
-                                 script.read_text(encoding="utf-8"), re.M):
+                                 source, re.M):
             imported.add(module.split(".")[0])
     for script in scripts:
         if TEST_FILE.match(script.name):
@@ -144,7 +156,10 @@ def run_tests(skill_dir: Path, timeout: int = 600) -> tuple[bool, str]:
         return False, f"超时（>{timeout}s）"
     output = (proc.stderr or "") + (proc.stdout or "")
     match = re.search(r"Ran (\d+) tests?", output)
-    count = f"{match.group(1)} 个测试"
+    ran = int(match.group(1)) if match else 0
+    if ran == 0:
+        return False, "test_*.py 存在但未收集到任何测试（检查文件命名与导入）"
+    count = f"{ran} 个测试"
     if proc.returncode == 0:
         return True, f"{count}通过"
     tail = "\n".join(output.strip().splitlines()[-15:])
