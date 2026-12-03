@@ -28,11 +28,20 @@ git clone git@github.com:Shihang-Hu/dsh-skills.git "$env:USERPROFILE\.dsh\skills
 python tools/check_skills.py
 ```
 
-校验：每个技能目录有 `SKILL.md`、frontmatter 必填字段齐全、`name` 为 kebab-case 且与目录名一致、`description` ≤ 500 字符（超出会被会话目录截断）、无 DSH 会整体忽略的旧字段、`scripts/*.py` 语法可编译、`SKILL.md` 引用的脚本存在且无死脚本。
+校验：每个技能目录有 `SKILL.md`、frontmatter 必填字段齐全、`name` 为 kebab-case 且与目录名一致、`description` ≤ 500 字符（超出会被会话目录截断）、无 DSH 会整体忽略的旧字段、`scripts/*.py` 语法可编译、`SKILL.md` 引用的脚本存在且无死脚本（`test_*.py` 豁免）、README 技能表覆盖全部技能。
 
-改动 `ssh-remote-ops` / `zotero-meta-calibrate` 的脚本后，再运行各自单测（纯本地，不建立 SSH/Zotero 连接）：
+加 `--tests` 可顺带运行各技能单测（纯本地；需已安装该技能的依赖）：
 
 ```powershell
+python tools/check_skills.py --tests
+```
+
+推送后 GitHub Actions 会用同一命令跑一遍（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)，Windows runner）。
+
+改动任一技能的脚本后，也可单独运行该技能单测（不建立 SSH/Zotero 连接、不联网）：
+
+```powershell
+python -m unittest discover -s paper-translation/scripts -p "test_*.py"
 python -m unittest discover -s ssh-remote-ops/scripts -p "test_*.py"
 python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
 ```
