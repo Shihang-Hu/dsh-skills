@@ -1,27 +1,34 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""仓库自检：校验每个技能的 DSH 格式、脚本可编译性与 SKILL.md 中的脚本引用。
+"""仓库自检：校验每个技能的 DSH 格式、脚本可编译性、脚本引用与 README 覆盖。
 
 用法:
   python tools/check_skills.py            # 校验仓库根（自动定位到本文件上一级）
   python tools/check_skills.py --root DIR
+  python tools/check_skills.py --tests    # 额外运行各技能 scripts/ 下的单测
 
-校验项（依据 DSH 0.2.x 的 dsh-skill-filesystem 实现）:
+校验项（依据 DSH 0.2.2-rc.5 的 dsh-skill-filesystem 实现，0.2.x 通用）:
   1. 每个技能目录（不含 tools/ 与点开头目录）必须有 SKILL.md；
   2. frontmatter 必须以 --- 开头并有 name、description；name 为 kebab-case 且等于目录名；
   3. description 长度 <= 500（超出会被会话目录截断）；
   4. 只允许 name/description/whenToUse/metadata/disable-model-invocation/user-invocable；
      旧字段 disableModelInvocation/modelInvocable/userInvocable 会导致技能被整体忽略；
+     其它未知字段 DSH 会忽略，这里提示以排除笔误；
   5. scripts/*.py 语法可编译（compile，不执行）；
   6. SKILL.md 里写到的 `scripts/<文件>` 必须真实存在；
-  7. scripts/ 下的脚本应在 SKILL.md 里被提到，或被同目录其他脚本 import（否则疑似死脚本，仅提示）。
+  7. scripts/ 下的脚本应在 SKILL.md 里被提到，或被同目录其他脚本 import（否则疑似死脚本；
+     test_*.py 是单测，豁免此项）；
+  8. README.md 的技能表须覆盖全部技能，且不链接不存在的技能。
+  --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装）。
 
 退出码: 全部通过 0，否则 1。仅用标准库；frontmatter 只解析顶层 key（本仓库不使用块标量）。
 """
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +40,8 @@ KEBAB = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 TOP_KEY = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)$")
 SCRIPT_REF = re.compile(r"scripts[/\\]([\w.-]+\.py)")
+README_LINK = re.compile(r"\]\((?:\./)?([\w.-]+)/SKILL\.md\)")
+TEST_FILE = re.compile(r"^test_.*\.py$")
 
 
 def unquote(value: str) -> str:
@@ -96,6 +105,8 @@ def check_skill(skill_dir: Path) -> list[str]:
                                  script.read_text(encoding="utf-8"), re.M):
             imported.add(module.split(".")[0])
     for script in scripts:
+        if TEST_FILE.match(script.name):
+            continue
         stem = script.stem
         if stem in imported or re.search(rf"\b{re.escape(stem)}\b", text):
             continue
@@ -103,9 +114,47 @@ def check_skill(skill_dir: Path) -> list[str]:
     return issues
 
 
+def check_readme(root: Path, skill_names: set[str]) -> list[str]:
+    """README 技能表须覆盖全部技能目录，且不链接不存在的技能。"""
+    readme = root / "README.md"
+    if not readme.is_file():
+        return ["仓库根缺少 README.md"]
+    linked = set(README_LINK.findall(readme.read_text(encoding="utf-8")))
+    issues: list[str] = []
+    for name in sorted(skill_names - linked):
+        issues.append(f"README.md 技能表未列出技能 {name!r}")
+    for name in sorted(linked - skill_names):
+        issues.append(f"README.md 链接了不存在的技能目录 {name!r}")
+    return issues
+
+
+def run_tests(skill_dir: Path, timeout: int = 600) -> tuple[bool, str]:
+    """运行该技能 scripts/ 下的单测；无单测时视为通过。"""
+    if not any((skill_dir / "scripts").glob("test_*.py")):
+        return True, "无单测"
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover",
+             "-s", "scripts", "-p", "test_*.py"],
+            cwd=skill_dir, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", env=env, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"超时（>{timeout}s）"
+    output = (proc.stderr or "") + (proc.stdout or "")
+    match = re.search(r"Ran (\d+) tests?", output)
+    count = f"{match.group(1)} 个测试"
+    if proc.returncode == 0:
+        return True, f"{count}通过"
+    tail = "\n".join(output.strip().splitlines()[-15:])
+    return False, f"{count}失败：\n{tail}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="校验 dsh-skills 仓库结构")
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
+    ap.add_argument("--tests", action="store_true", help="额外运行各技能 scripts/ 下的单测")
     args = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -133,6 +182,25 @@ def main(argv: list[str] | None = None) -> int:
             failures += len(issues)
         else:
             print(f"✔ {skill_dir.name}")
+
+    readme_issues = check_readme(root, {d.name for d in skills})
+    if readme_issues:
+        print(f"✘ README: {len(readme_issues)} 项问题")
+        for issue in readme_issues:
+            print(f"    - {issue}")
+        failures += len(readme_issues)
+    else:
+        print("✔ README")
+
+    if args.tests:
+        print()
+        for skill_dir in skills:
+            if not (skill_dir / "SKILL.md").is_file():
+                continue
+            ok, detail = run_tests(skill_dir)
+            print(f"{'✔' if ok else '✘'} 单测 {skill_dir.name}: {detail}")
+            if not ok:
+                failures += 1
 
     print(f"\n结论: {'全部通过' if failures == 0 else f'{failures} 项未通过'}")
     return 0 if failures == 0 else 1
