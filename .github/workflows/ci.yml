@@ -5,6 +5,8 @@ name: skills-check
 #   pull_request      任意 PR 的创建/同步
 #   workflow_dispatch 手动触发（Actions 页 Run workflow，或 gh workflow run skills-check）
 # 同一 PR/分支的新运行会取消尚未跑完的旧运行。
+# 运行平台：ubuntu-latest + windows-latest 矩阵（Python 3.12），两者都跑完才出结论；
+# 一方失败不提前取消另一方（fail-fast: false）。
 on:
   push:
   pull_request:
@@ -19,8 +21,13 @@ concurrency:
 
 jobs:
   check:
-    runs-on: windows-latest
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
 

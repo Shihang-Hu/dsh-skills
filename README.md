@@ -36,7 +36,7 @@ python -m unittest discover -s tools -p "test_*.py"   # 自检脚本自身的单
 
 ### 自动触发
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 Windows runner（Python 3.12）上跑同一套命令：
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 Ubuntu 与 Windows runner（Python 3.12）上各跑一遍同一套命令，两者都通过才算通过：
 
 | 行为 | 是否触发 |
 |---|---|
