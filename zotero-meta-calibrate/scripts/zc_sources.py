@@ -14,7 +14,6 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 UA = "dsh-zotero-calibrate/1.0 (+https://github.com/deepseek-ai/deepseek-harness)"

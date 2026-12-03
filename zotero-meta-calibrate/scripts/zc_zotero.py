@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -210,7 +209,3 @@ def _merge_results(results: dict, res: dict, chunk: list[dict]) -> None:
             if isinstance(val, dict) and kind == "failed":
                 val = val.get("message") or f"code {val.get('code')}"
             results[kind][key] = val
-
-
-def now_iso() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime())

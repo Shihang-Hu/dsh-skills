@@ -26,6 +26,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ssh_run  # noqa: E402
 
 
+def run_capture(argv: list[str]) -> tuple[int, str, str]:
+    """运行 main() 并捕获 (退出码, stdout, stderr)；用于不实际执行 ssh 的用例。"""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = ssh_run.main(argv)
+    return code, out.getvalue(), err.getvalue()
+
+
 class ListHostsTest(unittest.TestCase):
     def test_parses_aliases_and_skips_wildcards(self) -> None:
         content = (
@@ -38,7 +46,23 @@ class ListHostsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "config"
             config.write_text(content, encoding="utf-8")
-            self.assertEqual(ssh_run.list_hosts(config), ["alpha", "beta"])
+            self.assertEqual(ssh_run.list_hosts(config), ["alpha", "beta", "legacy"])
+
+    def test_strips_inline_comments(self) -> None:
+        content = (
+            "Host foo # 行尾注释\n"
+            "Host bar # 注释里写 Host hidden\n"
+            "Host # 只有注释\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config"
+            config.write_text(content, encoding="utf-8")
+            self.assertEqual(ssh_run.list_hosts(config), ["foo", "bar"])
+
+    def test_quoted_hash_is_not_treated_as_comment(self) -> None:
+        stripped = ssh_run._strip_inline_comment('Host "a # b" # note')
+        self.assertIn('"a # b"', stripped)
+        self.assertNotIn("note", stripped)
 
     def test_missing_config_returns_empty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -104,6 +128,10 @@ class ClassifyTest(unittest.TestCase):
     def test_timeout(self) -> None:
         self.assertEqual(ssh_run.classify(124, "", ""), "timeout")
 
+    def test_no_route_to_host_is_network(self) -> None:
+        stderr = "ssh: connect to host 10.0.0.1 port 22: No route to host"
+        self.assertEqual(ssh_run.classify(255, "", stderr), "network")
+
     def test_unknown_probe(self) -> None:
         self.assertEqual(ssh_run.classify(0, "bashrc noise\n", ""), "unknown_probe")
 
@@ -118,6 +146,11 @@ class FailureHintTest(unittest.TestCase):
     def test_permission_denied_mentions_track_b(self) -> None:
         hint = ssh_run.failure_hint("u@h: Permission denied (password,keyboard-interactive).")
         self.assertIn("Track B", hint)
+
+    def test_too_many_authentication_failures_hint(self) -> None:
+        hint = ssh_run.failure_hint(
+            "Received disconnect from h: 2: Too many authentication failures")
+        self.assertIn("authorized_keys", hint)
 
     def test_unknown_fallback(self) -> None:
         self.assertIn("ssh -vv", ssh_run.failure_hint("something odd"))
@@ -240,6 +273,14 @@ class CheckCommandTest(unittest.TestCase):
         payload = json.loads(buffer.getvalue().splitlines()[0])
         self.assertIn("不知道这样的主机。", payload["stderr_tail"])
 
+    def test_missing_ssh_executable_returns_2(self) -> None:
+        with mock.patch.object(ssh_run, "execute",
+                               side_effect=FileNotFoundError("ssh not found")):
+            code, out, err = run_capture(["check", "box01"])
+        self.assertEqual(code, 2)
+        self.assertIn("无法启动 ssh", err)
+        self.assertEqual(out, "")
+
 
 class RunArgumentTest(unittest.TestCase):
     def test_missing_stdin_file_reports_error(self) -> None:
@@ -254,9 +295,32 @@ class RunArgumentTest(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             ssh_run.main(["run", "host", "--tail", "0", "--", "true"])
 
+    def test_timeout_must_be_positive(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ssh_run.main(["run", "host", "--timeout", "0", "--", "true"])
+
     def test_stdin_flags_are_mutually_exclusive(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             ssh_run.main(["run", "host", "--stdin", "--stdin-file", "x", "--", "cat"])
+
+
+class HostValidationTest(unittest.TestCase):
+    def test_run_rejects_host_starting_with_dash(self) -> None:
+        with mock.patch.object(ssh_run, "execute",
+                               side_effect=AssertionError("不应执行 ssh")):
+            code, out, err = run_capture(
+                ["run", "--dry-run", "--", "-oProxyCommand=calc.exe", "hostname"])
+        self.assertEqual(code, 2)
+        self.assertIn("不能以", err)
+        self.assertEqual(out, "")
+
+    def test_check_rejects_host_starting_with_dash(self) -> None:
+        with mock.patch.object(ssh_run, "execute",
+                               side_effect=AssertionError("不应执行 ssh")):
+            code, out, err = run_capture(["check", "--", "-oProxyCommand=calc.exe"])
+        self.assertEqual(code, 2)
+        self.assertIn("不能以", err)
+        self.assertEqual(out, "")
 
 
 class ExecuteStdinTest(unittest.TestCase):

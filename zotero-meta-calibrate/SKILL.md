@@ -2,8 +2,8 @@
 name: zotero-meta-calibrate
 description: 用 DSH 的联网/PDF 能力校准 Zotero 文献元数据并安全写回：导出结构化快照（默认最近 24 小时新增，可全库）→ 联网/PDF 取证与提案 → 版本锁写回 + citekey 保护 + BBT 渲染校验。当需要修复 Zotero 中作者、标题、卷期页码、摘要等元数据错误，或核查「通过标识符更新元数据」留下的错漏时使用。
 metadata:
-  version: "1.6"
-  updated: "2026-12-02"
+  version: "1.7"
+  updated: "2026-12-04"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
@@ -14,7 +14,7 @@ metadata:
 ## 0. 硬约束（不可商量）
 
 1. **citekey 永不修改**：写回前后都用 BBT citationkey 校验（BBT 不可用时退回条目自带 `citationKey` 字段）；若变化，立即报告并保留 `applied-*.json` 供回滚。
-2. **只写白名单字段**：作者、标题、摘要、期刊、卷期、页码、日期、DOI、语言等（见 `zc_patch.ALLOWED_FIELDS`），绝不写 `extra`、`tags`、`citationKey`、`relations`、时间戳。默认不清空字段（缺省/空串忽略）；仅当提案写 `null` **且** `apply` 加 `--allow-clear` 时才允许清空（写前确认；日志保留旧值，可回滚）。
+2. **只写白名单字段**：作者、标题、摘要、期刊、卷期、页码、日期、DOI、语言等（见 `zc_patch.ALLOWED_FIELDS`），绝不写 `extra`、`tags`、`citationKey`、`relations`、时间戳。默认不清空字段（缺省/空串忽略）；仅当提案写 `null` **且** `apply` 加 `--allow-clear` 时才允许清空（写前确认；日志保留旧值，可回滚）。`url` 默认保留用户现值（改值/清空都被忽略并告警），确需修改需 `apply --allow-url-change`（清空还需 `--allow-clear`）。提案 `creators` 必须是完整列表，每位作者须有 `lastName` 或单字段 `name`，只给 `firstName` 的条目会被拒绝。
 3. **版本锁**：写回提案必须带导出时的 `version`；导出后条目被改过就重新导出，不得强行覆盖。
 4. **证据优先**：没有可核对来源（PDF、Crossref、OpenAlex、出版社页面）的改动一律不改；`decision=keep` 也是合格结论。不得凭记忆补全作者、页码、年份。
 5. **姓名可以扩写**：有可靠来源（出版方原始串、ORCID 等）时允许缩写扩写为全名；不得凭空补全，只有「确有错误」才必须改（错拼、姓/名颠倒、漏作者、多余 token）。姓名大小写（如德文 `von`/`van` 前缀小写）属可写差异：提案给出完整 creators 时，仅大小写不同也会写回。
@@ -26,7 +26,7 @@ metadata:
 $zc = "$env:USERPROFILE\.dsh\skills\zotero-meta-calibrate\scripts\zc.py"
 python $zc export --out .tmp/zotero-calibrate-20261130-2300          # 默认：最近 24h 新增
 # 全库：--all   限定条数：--limit 20   时间窗：--hours 48   按类型：--types journalArticle
-# 只导某条：--citekeys Lu2021a（需 BBT/citationKey）或 --keys <itemKey>
+# 只导某条：--citekeys Lu2021a（需 BBT；BBT 不可用时退回条目 citationKey 字段，可能不全）或 --keys <itemKey>
 # 不含 PDF：--no-pdf   PDF 页数：--pdf-pages 2   每篇文本上限：--pdf-chars 6000
 ```
 
@@ -84,6 +84,8 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261130-2300 --concurre
 - `fields` 只放要改的字段；`creators` 只放**完整的新作者列表**（改作者时）；`decision=keep` 可不给 fields/creators。
 - `creators` 与库内仅大小写不同时也会生效（比较区分大小写），不会被当作「无变化」静默忽略。
 - 清空字段：`"fields": {"shortTitle": null}` 表示显式清空，必须配合 `apply --allow-clear`；缺该开关时忽略并告警。空串 `""` 始终只忽略（并提示改用 null），不会误清空。
+- `url` 默认保留用户现值：提案改值或清空都会被忽略并告警；确需修改需 `apply --allow-url-change`（清空还需 `--allow-clear`）。
+- `creators` 只接受完整合法列表：数组中有非对象条目、或某位既无 `lastName` 也无单字段 `name`（仅 `firstName`）时抛 `ProposalError`，该条提案被跳过（不会静默丢作者或把姓名降级）。
 - `decision`：`update`（缺省）表示要写回，`keep` 表示核对后确认无需改动。`apply` 只写 `update`，跳过 `keep` 并打印计数；`decision` 其它取值会被跳过并告警。
 - `version` **必填**且必须来自导出快照（`snapshot.json` 同 key 的 `version`）：缺 version、与快照不符、或与 Zotero 当前版本不符的提案都会被跳过（版本锁）；给了 `--run` 时还校验条目属于该批次快照。
 - `evidence[].source` 写实际抓取的 URL；`quote` 写原文片段。不得虚构来源。缺 `evidence` 且缺 `notes` 的提案，`apply` 会打印「无来源可追溯」警告（§0.4），并记入日志。
@@ -97,13 +99,15 @@ python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... --dry-run
 python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... `
   --min-confidence high --only Lu2021a --fields creators
 # 其它：--skip <key/citekey> 跳过指定条目；--out DIR 另存日志；--allow-type-change 才允许改条目类型；
-#       --allow-clear 才允许清空字段（提案里写 null 的字段）
+#       --allow-clear 才允许清空字段（提案里写 null 的字段）；--allow-url-change 才允许改/清空 url
 ```
 
 - `--dry-run` 只打印将提交的 patch；确认无误后再真正执行（会弹 Zotero 授权窗，勾选 Always Allow 后免弹）。BBT 不可用时，dry-run 会提示 citekey 保护已改用 Zotero `citationKey` 字段兜底、渲染校验已跳过。
+- 非交互 stdin（DSH 工具环境）里 `input()` 会立即 EOF：**用户确认后加 `--yes`**；脚本检测到非交互 stdin 会打印提示并取消，不会挂起或抛 traceback。
 - 写后做三重校验：重读条目、citekey 比对、Better CSL JSON 渲染（按 author/editor 角色比对姓名切分）；异常打印并写入日志。`von`/`van`/`de` 等前缀按 CSL `non-dropping-particle` 拼回 family 后比较，不会误报粒子姓名；仅真实切分/编码错误才报告。
 - 有失败条目、写后校验异常、citekey 变化或渲染异常时退出码为 1（正常 0）。部分失败提示「写回已部分完成」，重试只需为失败条目重新生成提案。
-- 任何写回中断（网络、Zotero 重启、412/401 重试失败）都会先落盘部分日志（`status: failed` + 已记录旧值），仍可用 `revert --log` 回滚已写入的条目。
+- 用户确认后、实际写 Zotero 前先落盘一次 `status: pending` 日志（写成功后覆盖为 `written`），确保任何中断都留得下本次写回的范围与旧值。
+- 任何写回中断（网络、Zotero 重启、412/401 重试失败）都会先落盘部分日志（`status: failed` + 已记录旧值），仍可用 `revert --log` 回滚已写入的条目（回滚会做版本与逐字段比对，分歧则跳过，见 §6）。
 - 每次写回生成 `applied-<时间戳>.json`（含旧值、写后 version、warnings）与 `apply-report.json`，**不要删除**。
 
 ## 6. 回滚
@@ -114,7 +118,8 @@ python $zc revert --log .tmp/.../applied-20261130-231500.json --dry-run
 python $zc revert --log .tmp/.../applied-20261130-231500.json
 ```
 
-- 回滚前比对「当前 version」与日志 `versions_after`（写后版本）：不一致说明写回后又被改过，**跳过该条并告警**；旧日志无该字段时退回逐字段比对（DOI/页码等归一化，容忍 Zotero 侧归一化差异）。
+- 回滚前比对「当前 version」与日志 `versions_after`（写后版本）：不一致说明写回后又被改过，**跳过该条并告警**；版本一致时仍会把当前值与日志 `new` 逐字段比对（DOI/页码等归一化），有分歧同样跳过；旧日志无 `versions_after` 时退回纯字段比对（容忍 Zotero 侧归一化差异）。
+- 回滚也只写白名单字段：日志 `old` 里的白名单外字段（如手工改过的 `extra`、`citationKey`、`accessDate`）会告警忽略，不会写回；`old` 中白名单字段值非法（非字符串等）同样忽略。
 - 避免回滚覆盖人工修正；仍要强制回滚需先手工核对，再用日志里的 `old` 处理。
 - 回滚也能还原 `--allow-type-change` 造成的 `itemType` 变更。
 - 产物 `reverted-<时间戳>.json`；有失败条目、或有条目被跳过而没回滚任何内容时，退出码为 1。

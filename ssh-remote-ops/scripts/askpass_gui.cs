@@ -46,6 +46,7 @@ class AskpassForm : Form
 
 class Askpass
 {
+    [STAThread]
     static int Main(string[] args)
     {
         string prompt = args.Length > 0 ? args[0] : "Password:";

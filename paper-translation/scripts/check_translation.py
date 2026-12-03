@@ -4,7 +4,7 @@
 用法: python check_translation.py 译文.md [更多.md ...] [--keys 关键值1,关键值2,...]
 退出码: 全部通过 0，否则 1。
 
---keys 的每个键按文件逐一匹配（键必须出现在传入的译文里）；多文件时若同一键命中多个文件会提示来源不唯一。
+--keys 的每个键按文件逐一匹配（键必须出现在传入的译文里）；多文件 + --keys 直接拒绝，键须取自该篇源文。
 """
 import argparse
 import io
@@ -156,8 +156,6 @@ def main():
             if not hit:
                 print(f"✘ 数值键缺失: {k}")
                 fail += 1
-            elif len(hit) > 1:
-                print(f"  ! 数值键 {k} 同时命中 {len(hit)} 个文件，来源不唯一：{', '.join(hit)}")
         print(f"数值键抽查: {len(keys)} 项（缺失即失败）")
 
     print(f"\n结论: {'全部通过' if fail == 0 else f'{fail} 项未通过'}")

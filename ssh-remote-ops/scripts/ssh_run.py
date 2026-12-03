@@ -54,6 +54,8 @@ FAILURE_HINTS = [
      "主机名解析失败：检查 ~/.ssh/config 的 HostName、DNS、VPN"),
     ("permission denied",
      "认证被拒：若含 password/keyboard-interactive，说明该主机需要密码/二次验证 → 走 Track B"),
+    ("too many authentication failures",
+     "认证失败次数过多：检查 ssh-agent 已加载的密钥/口令与远端 authorized_keys，或用 -i 指定私钥"),
     ("connection refused",
      "连接被拒：检查端口、sshd 是否运行、防火墙"),
     ("connection timed out",
@@ -88,14 +90,30 @@ def ssh_config_path() -> Path:
     return Path.home() / ".ssh" / "config"
 
 
+def _strip_inline_comment(line: str) -> str:
+    """去掉引号外的行尾注释：ssh_config 中引号内的 # 不算注释。"""
+    in_quotes = False
+    for index, char in enumerate(line):
+        if char == '"':
+            in_quotes = not in_quotes
+        elif char == "#" and not in_quotes:
+            return line[:index]
+    return line
+
+
 def list_hosts(config_path: Path | None = None) -> list[str]:
-    """列出 ~/.ssh/config 中的 Host 别名（忽略通配符与 ! 否定项；不跟进 Include）。"""
+    """列出 ~/.ssh/config 中的 Host 别名。
+
+    支持 ``Host alias`` 与 ``Host=alias`` 两种写法（ssh_config 允许空白或一个 = 分隔），
+    忽略引号外的行尾注释、通配符与 ! 否定项；不跟进 Include。
+    """
     path = config_path or ssh_config_path()
     if not path.is_file():
         return []
     aliases: list[str] = []
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        match = re.match(r"^\s*Host\s+(.+)$", line, re.IGNORECASE)
+    for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = _strip_inline_comment(raw_line)
+        match = re.match(r"^\s*Host(?:\s*=\s*|\s+)(.+)$", line, re.IGNORECASE)
         if not match:
             continue
         for token in match.group(1).split():
@@ -104,6 +122,15 @@ def list_hosts(config_path: Path | None = None) -> list[str]:
             if token not in aliases:
                 aliases.append(token)
     return aliases
+
+
+def validate_host(host: str) -> str:
+    """校验主机名/别名，防止其被 ssh 当作选项；返回原值便于链式调用。"""
+    if not host:
+        raise ValueError("主机名不能为空")
+    if host.startswith("-"):
+        raise ValueError('主机名不能以 "-" 开头（避免被 ssh 当作选项，如 -oProxyCommand）')
+    return host
 
 
 def build_ssh_argv(host: str, remote: str | list[str], *,
@@ -150,7 +177,8 @@ def classify(exit_code: int, stdout_text: str, stderr_text: str) -> str:
         if "password" in low or "keyboard-interactive" in low:
             return "needs_interactive"
         return "publickey_rejected"
-    if "connection refused" in low or "timed out" in low or "connection timed out" in low:
+    if ("connection refused" in low or "timed out" in low
+            or "connection timed out" in low or "no route to host" in low):
         return "network"
     if exit_code == 0:
         return "unknown_probe"
@@ -257,9 +285,18 @@ def cmd_hosts(_args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    try:
+        validate_host(args.host)
+    except ValueError as exc:
+        print(f"[ssh] 参数错误: {exc}", file=sys.stderr)
+        return 2
     argv = build_ssh_argv(args.host, PROBE_COMMAND, connect_timeout=args.connect_timeout)
-    out, err, code, elapsed = execute(argv, timeout=args.connect_timeout + 20,
-                                      stdin_file=None, inherit_stdin=False)
+    try:
+        out, err, code, elapsed = execute(argv, timeout=args.connect_timeout + 20,
+                                          stdin_file=None, inherit_stdin=False)
+    except OSError as exc:
+        print(f"[ssh] 无法启动 ssh（PATH 中未找到 OpenSSH 客户端）：{exc}", file=sys.stderr)
+        return 2
     out_text, err_text = _decode(out), _decode(err)
     status = classify(code, out_text, err_text)
     lines = [line.strip() for line in out_text.splitlines() if line.strip()]
@@ -282,6 +319,11 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    try:
+        validate_host(args.host)
+    except ValueError as exc:
+        print(f"[ssh] 参数错误: {exc}", file=sys.stderr)
+        return 2
     if not args.remote:
         print("缺少远端命令：请在 -- 之后给出命令，例如 -- bash -lc 'hostname'",
               file=sys.stderr)
@@ -341,6 +383,17 @@ def positive_int(value: str) -> int:
     return number
 
 
+def positive_float(value: str) -> float:
+    """argparse 用：只接受正数。"""
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"需要正数: {value!r}") from exc
+    if not (number > 0):
+        raise argparse.ArgumentTypeError(f"需要正数: {value!r}")
+    return number
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="SSH 非交互执行器（仅密钥认证主机）",
@@ -359,8 +412,8 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="在远端正执行一条命令行")
     run.add_argument("host")
     run.add_argument("--log", default=None, help="把完整 stdout/stderr 写到该路径")
-    run.add_argument("--timeout", type=float, default=None,
-                     help="本地超时秒数（超时退出码 124；远端进程可能仍在运行）")
+    run.add_argument("--timeout", type=positive_float, default=None,
+                     help="本地超时秒数（必须为正数；超时退出码 124；远端进程可能仍在运行）")
     run.add_argument("--tail", type=positive_int, default=120,
                      help="最多打印最后 N 行（正整数），默认 120")
     run.add_argument("--full", action="store_true", help="打印全部输出（不截断）")

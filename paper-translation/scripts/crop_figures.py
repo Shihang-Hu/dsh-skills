@@ -10,7 +10,7 @@ anchors: 分号分隔的 图号:图注末词。脚本自动定位 "Figure N." �
 boxes: 分号分隔的 图号:页码:x0,y0,x1,y1（pt），用于末词分词异常/自动定界失败时精确框覆盖，
 会跳过该图的锚点法。
 退出码非零表示有图未产出（缺图注起点或末词未命中）。"""
-import argparse, glob, os, re, shutil, subprocess, sys, tempfile
+import argparse, os, re, shutil, subprocess, sys, tempfile
 from statistics import median
 
 from PIL import Image

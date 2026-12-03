@@ -107,6 +107,29 @@ class ProposalError(Exception):
     pass
 
 
+def _validate_creators(creators: object) -> None:
+    """校验提案原始 creators 列表：静默丢弃/降级会改变作者人数或姓名切分，必须 fail-loud。
+
+    - 必须是数组，且每个元素都是 JSON 对象（normalize_creators 会静默跳过非 dict）；
+    - 每位作者必须有非空的 lastName 或单字段 name（只有 firstName 会被降级成单字段 name）。
+    normalize_creators 本身仍保持宽松（它还用于比较 Zotero 现有作者），不做修改。
+    """
+    if not isinstance(creators, list):
+        raise ProposalError("提案 creators 必须是数组")
+    for i, c in enumerate(creators, 1):
+        if not isinstance(c, dict):
+            raise ProposalError(f"提案 creators 第 {i} 位不是 JSON 对象")
+        name = c.get("name")
+        last = c.get("lastName")
+        has_name = isinstance(name, str) and bool(name.strip())
+        has_last = isinstance(last, str) and bool(last.strip())
+        if not has_name and not has_last:
+            raise ProposalError(
+                f"提案 creators 第 {i} 位既无 lastName 也无单字段 name（仅 firstName）："
+                "请提供 lastName 或单字段 name 后重试"
+            )
+
+
 def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = False,
                 allowed_fields: set[str] | None = None,
                 drop_url_change: bool = True,
@@ -115,7 +138,8 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
 
     proposal 支持的键：fields{field: new}, creators（完整新列表）, itemType, evidence, confidence, notes。
     字段值为 null 表示"显式清空"：仅当 allow_clear=True（CLI --allow-clear）时才提交空串，
-    否则忽略并告警；缺省字段与空串一律忽略（绝不清空）。url 默认保留用户现值。
+    否则忽略并告警；缺省字段与空串一律忽略（默认不清空）。url 默认保留用户现值：
+    改值/清空均忽略并告警，需 drop_url_change=False（CLI --allow-url-change）才提交。
     """
     if not isinstance(proposal, dict):
         raise ProposalError("提案必须是 JSON 对象")
@@ -159,7 +183,7 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
         old = str(current.get(f) or "").strip()
         if raw is None:  # 显式清空：必须同时启用 --allow-clear（两道闸）
             if f == "url" and drop_url_change and old:
-                warnings.append("忽略 url 清空（默认保留用户现值）")
+                warnings.append("url 清空默认忽略（保留用户现值）；确需清空请加 --allow-url-change --allow-clear")
                 continue
             if not allow_clear:
                 warnings.append(f"字段 {f} 请求清空（null），未启用 --allow-clear，已忽略")
@@ -174,6 +198,7 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
             warnings.append(f"字段 {f} 为空串，已忽略（如需清空请写 null 并加 --allow-clear）")
             continue
         if f == "url" and drop_url_change and old:
+            warnings.append("url 改值默认忽略（保留用户现值）；确需修改请加 --allow-url-change")
             continue
         if f == "DOI" and normalize_doi(old) == normalize_doi(new) and old:
             continue
@@ -187,6 +212,7 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
         if allowed_fields is not None and "creators" not in allowed_fields:
             warnings.append("忽略作者列表（--fields 未包含 creators）")
         else:
+            _validate_creators(creators)
             new_c = normalize_creators(creators)
             cur_c = normalize_creators(current.get("creators"))
             if not new_c:
