@@ -227,6 +227,19 @@ class MainDryRunTest(unittest.TestCase):
         self.assertIn("超时", err.getvalue())
 
 
+LOCALIZED_ENCODINGS = ("utf-8", "gbk")
+
+
+def _decode_forced_gbk(data: bytes) -> str:
+    """按“中文 Windows”的码页解码：测试固定制造 GBK 编码的 OpenSSH 本地化输出。
+
+    生产代码按系统 ANSI 码页（mbcs）解码；CI 是英文 Windows（cp1252），
+    默认路径会把 GBK 字节解成乱码，因此测试显式收窄解码列表，避免依赖运行机器的码页。
+    """
+    with mock.patch.object(ssh_run, "_TEXT_ENCODINGS", LOCALIZED_ENCODINGS):
+        return ssh_run._decode(data)
+
+
 class DecodeTest(unittest.TestCase):
     def test_plain_utf8_is_unchanged(self) -> None:
         self.assertEqual(ssh_run._decode("远端中文错误".encode("utf-8")), "远端中文错误")
@@ -235,11 +248,18 @@ class DecodeTest(unittest.TestCase):
         raw = b"code \\123\\124\\125\\126"
         self.assertEqual(ssh_run._decode(raw), raw.decode("ascii"))
 
+    def test_octal_unescape_restores_gbk_bytes(self) -> None:
+        raw = (b"ssh: Could not resolve hostname x: "
+               b"\\262\\273\\326\\252\\265\\300\\325\\342\\321\\371\\265\\304\\326\\367\\273\\372\\241\\243 \r\n")
+        self.assertEqual(ssh_run._unescape_octal(raw),
+                         b"ssh: Could not resolve hostname x: "
+                         + "不知道这样的主机。".encode("gbk") + b" \r\n")
+
     @unittest.skipUnless(os.name == "nt", "Windows OpenSSH 的本地化转义格式")
     def test_windows_localized_escapes_are_restored(self) -> None:
         raw = (b"ssh: Could not resolve hostname x: "
                b"\\262\\273\\326\\252\\265\\300\\325\\342\\321\\371\\265\\304\\326\\367\\273\\372\\241\\243 \r\n")
-        self.assertIn("不知道这样的主机。", ssh_run._decode(raw))
+        self.assertIn("不知道这样的主机。", _decode_forced_gbk(raw))
 
 
 class CheckCommandTest(unittest.TestCase):
@@ -267,6 +287,7 @@ class CheckCommandTest(unittest.TestCase):
 
         buffer = io.StringIO()
         with mock.patch.object(ssh_run, "execute", fake_execute), \
+                mock.patch.object(ssh_run, "_TEXT_ENCODINGS", LOCALIZED_ENCODINGS), \
                 contextlib.redirect_stdout(buffer):
             code = ssh_run.main(["check", "x"])
         self.assertEqual(code, 1)
