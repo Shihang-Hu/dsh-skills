@@ -116,5 +116,69 @@ class ClearFieldTest(unittest.TestCase):
         self.assertEqual(changes, [])
 
 
+class UrlPolicyTest(unittest.TestCase):
+    """url 默认保留用户现值：改值/清空都忽略并告警；drop_url_change=False 即 --allow-url-change。"""
+
+    def _current(self):
+        return {"key": "K", "version": 7, "itemType": "journalArticle",
+                "url": "https://old.example/paper"}
+
+    def _proposal(self, fields):
+        return {"key": "K", "version": 7, "fields": fields}
+
+    def test_change_ignored_by_default_with_warning(self):
+        patch, changes, warnings = zc_patch.build_patch(
+            self._current(), self._proposal({"url": "https://new.example/paper"}))
+        self.assertNotIn("url", patch)
+        self.assertEqual(changes, [])
+        self.assertTrue(any("url 改值默认忽略" in w and "--allow-url-change" in w for w in warnings))
+
+    def test_clear_ignored_by_default_with_warning(self):
+        patch, changes, warnings = zc_patch.build_patch(
+            self._current(), self._proposal({"url": None}), allow_clear=True)
+        self.assertNotIn("url", patch)
+        self.assertEqual(changes, [])
+        self.assertTrue(any("url 清空默认忽略" in w and "--allow-url-change" in w for w in warnings))
+
+    def test_change_allowed_with_opt_in(self):
+        patch, changes, warnings = zc_patch.build_patch(
+            self._current(), self._proposal({"url": "https://new.example/paper"}),
+            drop_url_change=False)
+        self.assertEqual(patch.get("url"), "https://new.example/paper")
+        self.assertTrue(any("url" in c for c in changes))
+        self.assertEqual(warnings, [])
+
+    def test_clear_allowed_with_opt_in_and_allow_clear(self):
+        patch, changes, _ = zc_patch.build_patch(
+            self._current(), self._proposal({"url": None}),
+            drop_url_change=False, allow_clear=True)
+        self.assertEqual(patch.get("url"), "")
+        self.assertTrue(any("清空" in c for c in changes))
+
+
+class CreatorsValidationTest(unittest.TestCase):
+    """提案 creators 不能静默丢作者/降级姓名：缺 lastName 或单字段 name 的条目必须报错。"""
+
+    def _current(self):
+        return {"key": "K", "version": 7, "itemType": "journalArticle", "creators": CURRENT}
+
+    def _proposal(self, creators):
+        return {"key": "K", "version": 7, "creators": creators}
+
+    def test_first_name_only_entry_raises(self):
+        bad = [{"creatorType": "author", "firstName": "Ning"}]
+        with self.assertRaises(zc_patch.ProposalError):
+            zc_patch.build_patch(self._current(), self._proposal(bad))
+
+    def test_invalid_shape_raises(self):
+        cases = [
+            [{"creatorType": "author", "lastName": "Jain"}, "Neeraj Jain"],  # 非 dict 条目
+            {"firstName": "Ning"},  # 非数组
+        ]
+        for bad in cases:
+            with self.assertRaises(zc_patch.ProposalError):
+                zc_patch.build_patch(self._current(), self._proposal(bad))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,8 @@
   apply     把审核通过的提案写回 Zotero（版本锁、citekey 保护、写后校验与回滚日志）
   revert    按 applied-*.json 回滚
 
-约定：citekey 永不修改；不改 extra/tags/relations/citationKey；绝不清空字段。
+约定：citekey 永不修改；不改 extra/tags/relations/citationKey；默认不清空字段
+（`--allow-clear` 才可清空白名单字段）；`url` 默认保留用户现值（`--allow-url-change` 才可改/清空）。
 """
 from __future__ import annotations
 
@@ -81,6 +82,19 @@ def parse_added(raw: str) -> datetime | None:
     except ValueError:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def confirm(prompt: str) -> bool:
+    """交互确认。非交互 stdin（如 DSH 工具环境）下 input() 立即抛 EOFError：取消并提示改用 --yes。
+
+    KeyboardInterrupt 不捕获，交由 main 统一处理（退出码 130）。
+    """
+    try:
+        ans = input(prompt).strip().lower()
+    except EOFError:
+        print("检测到非交互 stdin（DSH 工具环境）：用户确认后请加 --yes；已取消")
+        return False
+    return ans in ("y", "yes")
 
 
 # ---------- 可疑提示（启发式，只做筛选） ----------
@@ -173,10 +187,11 @@ def cmd_export(args: argparse.Namespace) -> int:
             want_ck = csv_set(args.citekeys)
             want_k = {k.upper() for k in csv_set(args.keys)}
             if want_ck and not bbt_ok:
-                print("  ! BBT 不可用：--citekeys 无法解析 citekey（结果会为空）；请改用 --keys 或启用 Better BibTeX")
+                print("  ! BBT 不可用：已改用条目 citationKey 字段匹配（可能不全）；建议启用 Better BibTeX")
             ck_map = bbt.citation_keys([it["key"] for it in items]) if want_ck and bbt_ok else {}
             for it in items:
-                it["_bbt_ck"] = ck_map.get(it["key"], "")
+                it["_bbt_ck"] = (ck_map.get(it["key"], "")
+                                 or ((it.get("data") or {}).get("citationKey") or "").strip())
             if want_ck:
                 items = [it for it in items if it["_bbt_ck"] in want_ck]
             if want_k:
@@ -480,7 +495,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 patch, changes, warnings = zc_patch.build_patch(
                     cur.get("data") or {}, {**p, "version": version},
                     allow_type_change=args.allow_type_change, allowed_fields=csv_set(args.fields) or None,
-                    allow_clear=args.allow_clear,
+                    allow_clear=args.allow_clear, drop_url_change=not args.allow_url_change,
                 )
             except zc_patch.ProposalError as e:
                 skipped.append(f"{key}: 提案无效：{e}")
@@ -519,8 +534,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             return 0
 
         if not args.yes:
-            ans = input(f"\n即将修改 Zotero 中 {len(diffs)} 个条目（citekey/extra/tags 不会动）。继续？[y/N] ").strip().lower()
-            if ans not in ("y", "yes"):
+            if not confirm(f"\n即将修改 Zotero 中 {len(diffs)} 个条目（citekey/extra/tags 不会动）。继续？[y/N] "):
                 print("已取消。")
                 return 0
 
@@ -558,6 +572,14 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 "new": {k: v for k, v in d["patch"].items() if k not in ("key", "version")},
                 "warnings": d["warnings"],
             })
+
+        # 先落盘 pending 日志：用户已确认、但尚未写 Zotero。此后任何中断都能看出本次写回范围与旧值。
+        try:
+            dump_json(log_path, log)
+            dump_json(out_dir / "apply-report.json", log)
+        except Exception as exc:  # noqa: BLE001 —— 预写盘失败绝不能在 Zotero 已无日志的情况下开始写入
+            print(f"✘ 预写日志失败，已在写入 Zotero 前中止：{type(exc).__name__}: {exc}")
+            return 1
 
         results = log["results"]
         try:
@@ -656,6 +678,53 @@ def _norm_field(f: str, v: Any) -> str:
     return s
 
 
+def build_revert_patch(item_log: dict, cur_data: dict, cur_version: int) -> tuple[dict | None, list[str]]:
+    """由 applied-*.json 的一条日志生成回滚 PATCH，只允许白名单字段。
+
+    日志可被人工改过，因此 old 不能直接拼进 PATCH：只接受 zc_patch.ALLOWED_FIELDS 中的
+    字符串字段、creators（normalize_creators）与 itemType；key/version 及其它一切字段忽略，
+    并在第二个返回值里列出被忽略的字段名。最后用 assert_patch_safe 兜底。
+    返回 (patch, skipped)：patch=None 表示没有任何可写字段。
+    """
+    key = str(item_log.get("key") or "").strip()
+    if not key:
+        raise ValueError("日志条目缺少 key")
+    skipped: list[str] = []
+    patch: dict[str, Any] = {"key": key, "version": cur_version}
+    old = item_log.get("old") or {}
+    if not isinstance(old, dict):
+        return None, ["old"]
+    for f, v in old.items():
+        if f in ("key", "version"):
+            skipped.append(f)
+            continue
+        if f == "creators":
+            if not isinstance(v, list):
+                skipped.append(f)
+                continue
+            norm = zc_patch.normalize_creators(v)
+            if not norm:  # 与 apply 一致：不写空作者列表（避免误清空作者）
+                skipped.append(f)
+            elif not zc_patch.creators_equal(cur_data.get("creators"), norm):
+                patch["creators"] = norm
+            continue
+        if f == "itemType":
+            if not isinstance(v, str) or not v.strip():
+                skipped.append(f)
+            elif v.strip() != (cur_data.get("itemType") or ""):
+                patch["itemType"] = v.strip()
+            continue
+        if f not in zc_patch.ALLOWED_FIELDS or not isinstance(v, str):
+            skipped.append(f)
+            continue
+        if _norm_field(f, v) != _norm_field(f, cur_data.get(f)):
+            patch[f] = v
+    if len(patch) <= 2:
+        return None, skipped
+    zc_patch.assert_patch_safe(patch)
+    return patch, skipped
+
+
 def cmd_revert(args: argparse.Namespace) -> int:
     log = load_json(Path(args.log).expanduser().resolve())
     items = log.get("items") or []
@@ -693,17 +762,13 @@ def cmd_revert(args: argparse.Namespace) -> int:
                       f"可能已被后续修改，跳过以免覆盖")
                 skipped += 1
                 continue
-            p: dict[str, Any] = {"key": it["key"], "version": cur.get("version")}
-            old = it.get("old") or {}
-            for f, v in old.items():
-                if f == "creators":
-                    p["creators"] = zc_patch.normalize_creators(v)
-                elif f == "itemType":
-                    p["itemType"] = v
-                elif isinstance(v, str):
-                    p[f] = v
-            if len(p) > 2:
+            p, ignored = build_revert_patch(it, cur_data, cur.get("version"))
+            if ignored:
+                print(f"  ! {it['key']} 日志中的非白名单字段已忽略: {', '.join(ignored)}")
+            if p:
                 patches.append(p)
+            elif ignored:
+                skipped += 1
         if not patches:
             print(f"没有需要回滚的条目" + (f"（{skipped} 条因交集/分歧被跳过）" if skipped else "") + "。")
             return 1 if skipped else 0
@@ -714,11 +779,9 @@ def cmd_revert(args: argparse.Namespace) -> int:
             print("\n[dry-run] 写请求：")
             print(json.dumps(patches, ensure_ascii=False, indent=1))
             return 0
-        if not args.yes:
-            ans = input("继续？[y/N] ").strip().lower()
-            if ans not in ("y", "yes"):
-                print("已取消。")
-                return 0
+        if not args.yes and not confirm("继续？[y/N] "):
+            print("已取消。")
+            return 0
         results = zz.write_items_chunked(z, patches)
         print(f"回滚完成：成功 {len(results['success'])}，无变化 {len(results['unchanged'])}，失败 {len(results['failed'])}")
         for k, v in results["failed"].items():
@@ -726,7 +789,6 @@ def cmd_revert(args: argparse.Namespace) -> int:
         out_dir = Path(args.out).expanduser().resolve() if args.out else Path(args.log).parent
         dump_json(out_dir / f"reverted-{now_stamp()}.json", {"reverted_at": now_iso(), "results": results})
         return 1 if results["failed"] else 0
-    return 0
 
 
 # ---------- CLI ----------
@@ -769,6 +831,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--allow-type-change", action="store_true")
     a.add_argument("--allow-clear", action="store_true",
                    help="允许提案用 null 显式清空白名单字段（默认忽略空串与 null）")
+    a.add_argument("--allow-url-change", action="store_true",
+                   help="允许提案修改或清空 url 字段（默认保留用户现有 url：改值/清空均忽略并告警）")
     a.add_argument("--dry-run", action="store_true", help="只打印将提交的写请求")
     a.add_argument("--yes", action="store_true", help="不交互确认")
     a.set_defaults(func=cmd_apply)
