@@ -36,6 +36,8 @@ python tools/check_skills.py
 python tools/check_skills.py --tests
 ```
 
+推送后 GitHub Actions 会用同一命令跑一遍（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)，Windows runner）。
+
 改动任一技能的脚本后，也可单独运行该技能单测（不建立 SSH/Zotero 连接、不联网）：
 
 ```powershell
