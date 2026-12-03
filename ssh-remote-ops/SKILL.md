@@ -2,8 +2,8 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、非交互安全执行与输出治理、终端与连接尽量复用、tmux 长任务保活与断线恢复、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "1.7"
-  updated: "2026-12-02"
+  version: "1.8"
+  updated: "2026-12-04"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
@@ -20,7 +20,7 @@ metadata:
    - **创建与权限**：首次创建先 `umask 077` 再 `mkdir -p ~/dsh-work/{tmp,logs,out}`；已存在则先 `ls -la ~/dsh-work` 核对属主与内容，权限过宽用 `chmod -R go-rwx ~/dsh-work` 收紧。共享集群上避免日志/数据对同组或他人可读。
    - **存储分层**：home 只放脚本、日志与小产物；大文件或 I/O 密集任务改用站点 scratch/work（如 `$SCRATCH`/`$WORK`），属 `write_root` 之外的路径，先经用户确认再写；常用路径记入 `LOCAL_HOSTS.md` 备注列。
    - **空间与清理**：写入前 `df -h`；超算另查配额（gpfs 的 `df` 是整盘，用 `quota`/`mmlsquota` 或站点命令）。任务目录 `<task-slug>/` 自包含；产物先回传本地，再列清单清理远端 `tmp/` 与任务目录（只删本任务创建的）。
-5. **不擅自改 ssh 配置**：`~/.ssh/config`、`known_hosts`、远端 `authorized_keys` 仅在用户明确要求时修改。唯一例外是 §1/§3.2 的 `check`：用 `StrictHostKeyChecking=accept-new` 记录**首次见到的**主机密钥，不覆盖已有条目、不关闭校验；不一致仍按 §7 停止。
+5. **不擅自改 ssh 配置**：`~/.ssh/config`、`known_hosts`、远端 `authorized_keys` 仅在用户明确要求时修改。唯一例外是 `check` 与 `run` 的首次连接：都会用 `StrictHostKeyChecking=accept-new` 把**首次见到的**主机密钥记录到 `known_hosts`（不覆盖已有条目、不关闭校验；不一致仍按 §7 停止）。
 6. **输出治理**：远端输出写日志再 `tail`，不把整段日志灌进上下文；大输出在远端用 `grep`/`tail` 收窄。
 7. **失败先停**：连接/认证/主机密钥异常时停止重试，按 §7 向用户报告，不要反复试错。
 
@@ -38,7 +38,7 @@ metadata:
 ```powershell
 $ssh = "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\ssh_run.py"
 python $ssh hosts                       # 列出 ~/.ssh/config 的 Host 别名
-python $ssh check myserver              # 探测认证方式（不会写任何东西）
+python $ssh check myserver              # 探测认证方式（只读远端；首次连接会记录 known_hosts）
 python $ssh check gpu01 --connect-timeout 10
 ```
 
@@ -48,12 +48,13 @@ python $ssh check gpu01 --connect-timeout 10
 |---|---|---|
 | `key_ok` | 密钥认证可用 | Track A |
 | `needs_interactive` | 需要密码/二次验证 | Track B |
-| `publickey_rejected` | 密钥被拒且服务器未提供密码/键盘交互 | 确认公钥已加入远端 `authorized_keys` |
+| `publickey_rejected` | 密钥被拒且服务器未提供密码/键盘交互 | 确认公钥已加入远端 `authorized_keys`；私钥带口令但 `ssh-agent` 未启用也会落到该状态（见 §7） |
 | `missing_identity` | 配置里的私钥文件不存在 | 让用户修复 `IdentityFile` 路径或补回密钥 |
 | `hostkey` | 主机密钥与 `known_hosts` 不一致 | **停止**，报告用户（重装或中间人） |
 | `dns` / `network` / `timeout` | 网络/解析问题 | 检查 VPN、DNS、端口、fail2ban |
+| `unknown` / `unknown_probe` | 无法归类或探测输出异常 | 用 `ssh -vv` 或 `run HOST -- bash -lc 'hostname'` 人工确认 |
 
-`check` 退出码：`key_ok` 为 0，其它状态为 1——**这是探测结果而非脚本异常**，按 `status` 处理。
+`check` 退出码：`key_ok` 为 0，其它状态为 1——**这是探测结果而非脚本异常**，按 `status` 处理；本地无法启动 ssh（PATH 中未找到 OpenSSH 客户端）或参数非法时返回 2，属本地错误而非探测结果。
 
 需要看别名解析后的配置（不连接）用 `ssh -G myserver`（HostName/User/Port/IdentityFile）；`hosts` 只读 `~/.ssh/config` 本体，不跟进 `Include`。多跳/跳板机在 config 里配 `ProxyJump`（或 `ProxyCommand`），`ssh`/`ssh_run.py`/`scp` 自动走，不要逐跳登录或传文件；主机密钥按最终目标校验。
 
@@ -72,6 +73,7 @@ python $ssh run myserver --dry-run -- bash -lc 'ls -l ~'      # 打印将执行�
 规则：
 
 - 远端命令放在 `--` 之后作为 **argv** 传入；本地 PowerShell 不要手写嵌套引号——脚本用 `shlex.join` 生成远端命令，`$HOME`、空格、单引号、通配符都会安全转义。需要登录环境（`module load`、conda）用 `-- bash -lc '...'`，否则 `-- cmd args`。
+- host 不能以 `-` 开头（脚本会拒绝，防 `-oProxyCommand` 类注入）；`--timeout` 必须为正数。
 - 一次连接内跑完一组相关命令（如 `bash -lc 'cd x && cmd1 && cmd2'`）。
 - 默认不申请 TTY；确需 TTY 的命令加 `--tty`（不要用它做密码认证）。
 - 退出码：远端命令原样返回；`124` = 本地超时（**远端进程可能仍在运行**，改用 tmux/nohup）；`255` = ssh 自身失败（连接/认证/主机密钥），脚本会打印中文提示。
@@ -90,7 +92,7 @@ python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
 # 输出 %LOCALAPPDATA%\dsh\ssh-askpass\askpass.exe（本机已编译；换机重跑）
 ```
 
-原理：OpenSSH 9.5p2 支持 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE`（实测），设 `force` 后 ssh 改用助手弹窗读密码，按键只进弹窗、不进 DSH 终端，控制权不转移（认证后仍能 `terminal_send`）。助手不含凭证、不写日志；窗口标题「SSH 认证」，密码遮码、验证码不遮码，输错或取消时 ssh 会重新请求或判定失败。**只用本仓库源码编译的 `askpass.exe`**：来源不明或他人拷贝的助手可被替换截获口令；不存在时先重跑本脚本编译。
+原理：OpenSSH 9.5p2 支持 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE`（实测），设 `force` 后 ssh 改用助手弹窗读密码，按键只进弹窗、不进 DSH 终端，控制权不转移（认证后仍能 `terminal_send`）。助手不含凭证、不写日志；窗口标题「SSH 认证」，密码遮码、验证码不遮码，输错或取消时 ssh 会重新请求或判定失败。**只用本仓库源码编译的 `askpass.exe`**：来源不明或他人拷贝的助手可被替换截获口令；不存在、源码更新或来源可疑时，先重跑本脚本重编译（会覆盖）。
 
 ### 3.2 推荐流程（GUI 认证，agent 保持控制）
 
