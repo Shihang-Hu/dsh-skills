@@ -17,10 +17,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import check_skills  # noqa: E402
 
+DEFAULT_METADATA = 'metadata:\n  version: "1.0"\n  updated: "2026-12-05"\n'
+
 
 def frontmatter(name: str = "demo", description: str = "演示技能",
-                extra: str = "") -> str:
-    return f"---\nname: {name}\ndescription: {description}\n{extra}---\n"
+                extra: str = "", metadata: str = DEFAULT_METADATA) -> str:
+    return f"---\nname: {name}\ndescription: {description}\n{extra}{metadata}---\n"
 
 
 class CheckSkillsTest(unittest.TestCase):
@@ -47,6 +49,9 @@ class CheckSkillsTest(unittest.TestCase):
     def write_skill(self, body: str) -> None:
         (self.skill / "SKILL.md").write_text(body, encoding="utf-8")
 
+    def body(self, tail: str = "") -> str:
+        return frontmatter() + "# demo\n\n运行 `scripts/run.py`。\n" + tail
+
     # ---- 通过路径 ----
     def test_valid_repo_passes(self):
         code, out = self.run_main()
@@ -66,6 +71,18 @@ class CheckSkillsTest(unittest.TestCase):
             "---\nname: demo\ndescription: 演示\nmetadata:\n  nested: 1\n---\n# x\n")
         self.assertEqual(fields["name"], "demo")
         self.assertNotIn("nested", fields)
+
+    def test_crlf_frontmatter_accepted(self):
+        text = (frontmatter() + "# demo\n\n运行 `scripts/run.py`。\n").replace("\n", "\r\n")
+        (self.skill / "SKILL.md").write_bytes(text.encode("utf-8"))
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_non_py_script_reference_ok(self):
+        (self.skill / "scripts" / "build.cs").write_text("// x\n", encoding="utf-8")
+        self.write_skill(frontmatter() + "# demo\n\n运行 `scripts/run.py` 与 `scripts/build.cs`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
 
     # ---- 结构失败 ----
     def test_missing_skill_md_fails(self):
@@ -105,12 +122,75 @@ class CheckSkillsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("500", out)
 
+    def test_empty_body_fails(self):
+        self.write_skill(frontmatter())
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("正文为空", out)
+
+    # ---- frontmatter 子集与仓库约定 ----
+    def test_bom_skill_md_fails(self):
+        (self.skill / "SKILL.md").write_bytes(
+            b"\xef\xbb\xbf" + (frontmatter() + "# demo\n\n运行 `scripts/run.py`。\n").encode("utf-8"))
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("BOM", out)
+
+    def test_block_scalar_fails(self):
+        self.write_skill("---\nname: demo\ndescription: |\n  多行描述\n"
+                         f"{DEFAULT_METADATA}---\n# demo\n\n运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("块标量", out)
+
+    def test_nested_structure_outside_metadata_fails(self):
+        self.write_skill("---\nname: demo\ndescription: 演示\n  nested: 1\n"
+                         f"{DEFAULT_METADATA}---\n# demo\n\n运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("只允许出现在 metadata", out)
+
+    def test_duplicate_top_key_fails(self):
+        self.write_skill(frontmatter(extra="description: 第二个\n")
+                         + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("重复字段", out)
+
+    def test_missing_metadata_fails(self):
+        self.write_skill(frontmatter(metadata="") + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("缺少 metadata", out)
+
+    def test_metadata_inline_mapping_fails(self):
+        self.write_skill(frontmatter(metadata='metadata: {version: "1.0"}\n')
+                         + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("块映射", out)
+
+    def test_metadata_bad_updated_fails(self):
+        self.write_skill(frontmatter(metadata='metadata:\n  version: "1.0"\n  updated: 2026/12/05\n')
+                         + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("YYYY-MM-DD", out)
+
+    # ---- 脚本 ----
     def test_missing_referenced_script_fails(self):
         self.write_skill(frontmatter()
                          + "运行 `scripts/run.py` 与 `scripts/ghost.py`。\n")
         code, out = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn("scripts/ghost.py", out)
+
+    def test_missing_referenced_non_py_script_fails(self):
+        self.write_skill(frontmatter()
+                         + "运行 `scripts/run.py` 与 `scripts/ghost.cs`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("scripts/ghost.cs", out)
 
     def test_dead_script_fails(self):
         (self.skill / "scripts" / "orphan.py").write_text("x = 1\n", encoding="utf-8")
@@ -124,6 +204,19 @@ class CheckSkillsTest(unittest.TestCase):
         code, out = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn("语法错误", out)
+
+    def test_python39_syntax_gate(self):
+        (self.skill / "scripts" / "run.py").write_text(
+            "match 1:\n    case 1:\n        pass\n", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("Python 3.9", out)
+
+    def test_bom_script_fails(self):
+        (self.skill / "scripts" / "run.py").write_bytes(b"\xef\xbb\xbfx = 1\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("BOM", out)
 
     def test_non_utf8_skill_md_reported(self):
         (self.skill / "SKILL.md").write_bytes(b"---\nname: demo\n---\n\xff\xfe")

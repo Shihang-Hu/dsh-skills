@@ -5,8 +5,10 @@ name: skills-check
 #   pull_request      任意 PR 的创建/同步
 #   workflow_dispatch 手动触发（Actions 页 Run workflow，或 gh workflow run skills-check）
 # 同一 PR/分支的新运行会取消尚未跑完的旧运行。
-# 运行平台：ubuntu-latest + windows-latest 矩阵（Python 3.12），两者都跑完才出结论；
-# 一方失败不提前取消另一方（fail-fast: false）。
+# 运行平台：ubuntu-latest + windows-latest × Python 3.12/3.14 矩阵，全部跑完才出结论；
+# 一方失败不提前取消其它组合（fail-fast: false）。
+# 最低支持的 Python 3.9 只做语法门禁（check_skills.py 用 ast 校验 3.9 语法），
+# 不单独占一个 runner：3.9 已 EOL，运行时差异由 3.12 与 3.14 两端覆盖。
 on:
   push:
   pull_request:
@@ -21,19 +23,20 @@ concurrency:
 
 jobs:
   check:
-    name: check (${{ matrix.os }})
+    name: check (${{ matrix.os }}, py${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
       - name: 安装单测依赖（paper-translation 裁图脚本需要 Pillow/numpy）
         run: python -m pip install --disable-pip-version-check pillow numpy
