@@ -2,8 +2,8 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、非交互安全执行与输出治理、终端与连接尽量复用、tmux 长任务保活与断线恢复、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "1.8"
-  updated: "2026-12-04"
+  version: "1.9"
+  updated: "2026-12-05"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
@@ -28,10 +28,10 @@ metadata:
 
 ## 0.5 快速判断
 
-- 只读查看/调试：`check` 确认认证方式 → Track A 用 `run`；写文件限 `~/dsh-work`。
-- 写操作、sudo、删文件、提交作业：先展示命令与影响，确认后执行。
-- 密码/二次验证：Track B 用 GUI askpass（§3），认证后先 `echo __agent_probe__` 确认控制权。
-- 长任务：远端 `tmux`/`nohup`，超算用 `sbatch`；不要占用前台连接等它跑完。
+- 只读查看/调试：`check` 定认证方式 → Track A 用 `run`；写入限 `~/dsh-work`。
+- 写操作、sudo、删文件、提交作业：先展示命令与影响，确认后执行（§0 第 3 条）。
+- 密码/二次验证：Track B 走 GUI askpass（§3），认证后 `echo __agent_probe__` 确认控制权。
+- 长任务：远端 `tmux`/`nohup`，超算 `sbatch`；不占用前台连接等它跑完（§4）。
 
 ## 1. 侦察：别名、认证方式（只读）
 
@@ -54,13 +54,15 @@ python $ssh check gpu01 --connect-timeout 10
 | `dns` / `network` / `timeout` | 网络/解析问题 | 检查 VPN、DNS、端口、fail2ban |
 | `unknown` / `unknown_probe` | 无法归类或探测输出异常 | 用 `ssh -vv` 或 `run HOST -- bash -lc 'hostname'` 人工确认 |
 
+`check` 除结论外还输出一行 JSON：`host`/`status`/`exit`/`elapsed_s`/`hostname`/`user`/`stderr_tail`（stderr 只留末 3 行；登录横幅出现在探测标记前也能定位 hostname/user）。`--connect-timeout` 默认 6，本地总超时 = 该值 + 20s，超时归 `timeout` 状态。
+
 `check` 退出码：`key_ok` 为 0，其它状态为 1——**这是探测结果而非脚本异常**，按 `status` 处理；本地无法启动 ssh（PATH 中未找到 OpenSSH 客户端）或参数非法时返回 2，属本地错误而非探测结果。
 
-需要看别名解析后的配置（不连接）用 `ssh -G myserver`（HostName/User/Port/IdentityFile）；`hosts` 只读 `~/.ssh/config` 本体，不跟进 `Include`。多跳/跳板机在 config 里配 `ProxyJump`（或 `ProxyCommand`），`ssh`/`ssh_run.py`/`scp` 自动走，不要逐跳登录或传文件；主机密钥按最终目标校验。
+需要看别名解析后的配置用 `ssh -G myserver`（不连接；本机实测可离线解析，输出 `HostName`/`User`/`Port`/`IdentityFile`）；`hosts` 只读 `~/.ssh/config` 本体，不跟进 `Include`。多跳/跳板机在 config 里配 `ProxyJump`（或 `ProxyCommand`），`ssh`/`ssh_run.py`/`scp` 自动走，不要逐跳登录或传文件；主机密钥按最终目标校验。
 
-下文示例的 `<write_root>` 指该主机写入根（= home 下的 `dsh-work/`，如 `/data/user/dsh-work`），执行前替换为实际路径；站点 scratch/work 属 `write_root` 之外，写入前先确认。内部子目录划分仅为约定。
+下文示例的 `<write_root>` 指该主机写入根（= home 下的 `dsh-work/`，如 `/data/<用户名>/dsh-work`），执行前替换为实际路径；站点 scratch/work 属 `write_root` 之外，写入前先确认。内部子目录划分仅为约定。
 
-**本机实测（2026-12-02，换机需重验）**：OpenSSH_for_Windows 9.5p2；**不支持 ControlMaster**（报 `getsockname failed: Not a socket`）——不要用 `-o ControlMaster`，每次 `ssh` 都是新连接；无 rsync，`scp` 可用；`ssh-agent` 默认 `Disabled`（启用需管理员，见 §7）；支持 `SSH_ASKPASS`/`SSH_ASKPASS_REQUIRE=force`（§3）。
+**本机实测（2026-12-05，换机需重验）**：OpenSSH_for_Windows 9.5p2；**不支持 ControlMaster**（`-o ControlMaster=yes` 报 `getsockname failed: Not a socket` 且不发起连接）——不要用 `-o ControlMaster`，每次 `ssh` 都是新连接；无 rsync，`scp`/`sftp` 可用；`ssh-agent` 服务默认 `Disabled`/`Stopped`（启用需管理员，见 §7）；支持 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force`（§3）。
 
 ## 2. Track A：密钥主机（非交互执行）
 
@@ -73,17 +75,16 @@ python $ssh run myserver --dry-run -- bash -lc 'ls -l ~'      # 打印将执行�
 规则：
 
 - 远端命令放在 `--` 之后作为 **argv** 传入；本地 PowerShell 不要手写嵌套引号——脚本用 `shlex.join` 生成远端命令，`$HOME`、空格、单引号、通配符都会安全转义。需要登录环境（`module load`、conda）用 `-- bash -lc '...'`，否则 `-- cmd args`。
-- host 不能以 `-` 开头（脚本会拒绝，防 `-oProxyCommand` 类注入）；`--timeout` 必须为正数。
+- host 不能以 `-` 开头（脚本拒绝，防 `-oProxyCommand` 类注入）；`--timeout` 须为有限正数，`--connect-timeout` 须为非负整数（默认 10，0 = OpenSSH 默认）。
 - 一次连接内跑完一组相关命令（如 `bash -lc 'cd x && cmd1 && cmd2'`）。
 - 默认不申请 TTY；确需 TTY 的命令加 `--tty`（不要用它做密码认证）。
-- 退出码：远端命令原样返回；`124` = 本地超时（**远端进程可能仍在运行**，改用 tmux/nohup）；`255` = ssh 自身失败（连接/认证/主机密钥），脚本会打印中文提示。
-- `--log` 写完整 stdout/stderr；`--tail N`（默认 120）控行数；`--full` 全量。
+- 退出码：远端命令原样返回；`124` = 本地超时（**远端进程可能仍在运行**，改用 tmux/nohup；只有本地超时才打印超时提示，远端自身返回 124 不会误报）；`255` = ssh 自身失败（连接/认证/主机密钥），脚本会打印中文提示；`2` = 本地错误（参数非法、ssh 未找到、`--stdin-file` 读不到）。
+- 默认不设本地超时（不给 `--timeout` 就等远端返回，长任务应远端 tmux/nohup）；`--log` 记录完整 stdout/stderr、命令行与 exit/耗时；`--tail N`（默认 120）控打印行数，`--full` 覆盖截断。
 - 本地喂数据：`--stdin-file <本地文件>`（如 `cat > <write_root>/tmp/x.csv`）；`--stdin` 继承 stdin，可能阻塞，非必要不用。
-- 并发：同一主机避免无目的的重复并发；确需并行（一边 `tail` 日志、一边跑命令）可多开连接，保持每条连接目的单一。
 
 ## 3. Track B：密码 + 二次验证主机（GUI 认证，DSH 保持控制）
 
-触发：`check` 返回 `needs_interactive`（stderr 含 `password`/`keyboard-interactive`）。**目标：认证在独立置顶窗口完成，终端仍归 agent 控制。** 默认一次连接、一个终端；多开代价见 §0 第 1 条。
+触发：`check` 返回 `needs_interactive`（stderr 含 `password`/`keyboard-interactive`）。**目标：认证在独立置顶窗口完成，终端仍归 agent 控制。** 默认一主机一终端，多开代价见 §0 第 1 条。
 
 ### 3.1 首次准备：编译 GUI 口令助手（Windows，一次）
 
@@ -92,7 +93,7 @@ python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
 # 输出 %LOCALAPPDATA%\dsh\ssh-askpass\askpass.exe（本机已编译；换机重跑）
 ```
 
-原理：OpenSSH 9.5p2 支持 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE`（实测），设 `force` 后 ssh 改用助手弹窗读密码，按键只进弹窗、不进 DSH 终端，控制权不转移（认证后仍能 `terminal_send`）。助手不含凭证、不写日志；窗口标题「SSH 认证」，密码遮码、验证码不遮码，输错或取消时 ssh 会重新请求或判定失败。**只用本仓库源码编译的 `askpass.exe`**：来源不明或他人拷贝的助手可被替换截获口令；不存在、源码更新或来源可疑时，先重跑本脚本重编译（会覆盖）。
+原理：设 `SSH_ASKPASS_REQUIRE=force`（本机 ssh 支持，见 §1）后 ssh 改用助手弹窗读密码，按键只进弹窗、不进 DSH 终端，控制权不转移（认证后仍能 `terminal_send`）。助手不含凭证、不写日志；窗口标题「SSH 认证」，密码遮码、验证码不遮码，输错或取消时 ssh 会重新请求或判定失败。**只用本仓库源码编译的 `askpass.exe`**：来源不明或他人拷贝的助手可被替换截获口令；不存在、源码更新或来源可疑时，先重跑本脚本重编译（会覆盖）。
 
 ### 3.2 推荐流程（GUI 认证，agent 保持控制）
 
@@ -108,8 +109,7 @@ python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
 
 4. 桌面弹出置顶「SSH 认证」窗口，依次要求密码与动态验证码（TOTP）；请用户在弹窗输入（不要发到聊天、不要代输）。内容不落盘、不进日志。
 5. 登录后提示符出现在终端；`terminal_send` 发 `echo __agent_probe__` 确认控制权仍在 agent。若返回 `The user has taken over this terminal; ...`，说明用户曾在该终端输入，转 §3.3。
-6. 超算/共享登录节点：只做文件操作与看队列，计算任务按 §4 提交作业。
-7. 收尾：确认没有前台作业；关闭终端只断开连接，远端 tmux/作业不受影响。
+6. 收尾：确认没有前台作业；关闭终端只断开连接，远端 tmux/作业不受影响。
 
 ### 3.3 回退：手动在终端输入（用户接管 → 人机接力）
 
@@ -121,20 +121,18 @@ python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
 
   ```bash
   bash <<'REMOTE_EOF'
-  set -e
-  cd <write_root>
-  ls -l
-  df -h .
+  set -e; cd <write_root>; ls -l; df -h .
   REMOTE_EOF
   ```
 
 断线恢复：不新开终端；在同一终端重新 `ssh` 或 `tmux attach -t work`。若必须重新认证，告诉用户只需再登录这一次，之后继续用同一终端。
 
-禁止：凭证进命令或文件；用 `sshpass`/`expect`/UI 自动化；为省事反复开终端（多开代价见 §0 第 1 条）。进阶（需用户同意，默认不做）：装 WSL 后用其 ssh + ControlMaster 可一次认证、多条复用；属系统级改动，须先征得同意。
+禁止：凭证进命令或文件、`sshpass`/`expect`/UI 自动化（§0 第 2 条）、为省事反复开终端。进阶（需用户同意，默认不做）：装 WSL 后用其 ssh + ControlMaster 一次认证、多条复用；属系统级改动。
 
 ## 4. 长任务与后台
 
 - 远端长任务永远放进 `tmux`（或 `nohup ... > log 2>&1 &`），不依赖 SSH 连接存活。
+- 本地 `pwsh(run_in_background: true)` 只保住本地 ssh 进程：任务被取消（`job_kill`）或宿主退出时可能连带断开，所以远端仍必须 tmux/nohup。
 - Track B 终端里的长命令不要前台死等：`terminal_send(..., run_in_background: true)` 后用 `job_output` 轮询；或远端 `nohup`/`tmux` 后立刻返回，再短命令查日志。
 - **超算/共享登录节点**（如 USTC 瀚海、NSCC）：禁止在登录节点跑计算，必须 `sbatch` 提交；按集群要求指定分区/qos/`--mem`；登录节点只做文件操作、看队列（`sinfo`、`squeue -u $USER`）。
 - Track A 启动长任务（**避免嵌套引号**，推荐 nohup 或先落远端脚本）：`run HOST -- bash -lc 'nohup python <write_root>/proj/run.py > <write_root>/logs/run.log 2>&1 & echo $!'`；需 attach 时先写远端脚本 `<write_root>/proj/run.sh`，再 `run HOST -- bash -lc 'tmux new -d -s job <write_root>/proj/run.sh'`。
@@ -143,7 +141,7 @@ python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\askpass_setup.py"
 
 ## 5. 文件传输
 
-本机只有 `scp`（无 rsync）。传输前确认远端目录存在、权限与空间充足；**远端一端位于 `<write_root>` 之下**：
+本机只有 `scp`/`sftp`（无 rsync）。传输前确认远端目录存在、权限与空间充足；**远端一端位于 `<write_root>` 之下**：
 
 ```powershell
 python $ssh run myserver -- bash -lc 'df -h <write_root>; ls -ld <write_root>/tmp'
@@ -170,24 +168,23 @@ scp -o BatchMode=yes myserver:<write_root>/out/result.csv .\result.csv
 | 255 + `no such identity: ...` | 私钥路径不存在；报告用户，不要自动改 `~/.ssh/config` |
 | 255 + `Permission denied (publickey,...)` | 密钥不可用；看是否列出 `password`/`keyboard-interactive` → Track B |
 | 255 + `Permission denied`，但私钥带口令 | BatchMode 无法输口令：启用 `ssh-agent`（Windows 服务默认 `Disabled`，需管理员：`Set-Service ssh-agent -StartupType Manual`、`Start-Service ssh-agent`，再 `ssh-add` 私钥），或走 Track B 交互终端；不要把口令写进文件 |
+| 255 + `Too many authentication failures` | 候选密钥过多（agent 加载多把）或反复探测触发 `MaxAuthTries`/fail2ban：停手，用 `-i` 指定私钥或让用户清理 agent 密钥；不要反复 `check`/`run` 试错 |
 | `Host key verification failed` | **停止**并报告：可能重装系统或中间人；绝不 `StrictHostKeyChecking=no` |
 | `Connection timed out` / `refused` / `Could not resolve` | 网络、VPN、端口、DNS、fail2ban；先让用户确认网络/VPN，不要盲目重试 |
-| 终端没有出现 password 提示，桌面弹出置顶「SSH 认证」窗口 | §3.2 的预期行为（GUI askpass），在弹窗输入即可；不要另开连接 |
-| 弹窗里输错密码/验证码 | ssh 会重新弹窗或判定失败；接近 sshd/堡垒机限制前停手并问用户 |
+| `banner exchange` / `kex_exchange_identification: Connection closed` | 常见于 fail2ban、`MaxStartups`、sshd 过载或中间设备：停手，让用户查 sshd 日志/封禁，不要重试 |
+| 桌面弹出置顶「SSH 认证」窗口（终端没有 password 提示） | §3.2 的预期行为（GUI askpass），在弹窗输入即可，不要另开连接；输错会重弹或失败，接近 sshd/堡垒机限制前停手问用户 |
 | 命令挂住无输出 | 远端在等 stdin/密码/TTY；`--tty`、`sudo -n`、加 `--timeout`，或改用 tmux 启动 |
 | 中文乱码 | 远端 `LANG=C.UTF-8`；PowerShell 侧输出用 UTF-8（脚本已处理） |
 | 连接很慢 | 首次连接或网络慢；`elapsed_s` 可参考，不要仅凭它判断故障 |
 
 ## 8. 自检清单
 
-- [ ] 目标主机认证方式已确定（`LOCAL_HOSTS.md` 或 `check`），Track 选择正确
-- [ ] 密码/二次验证主机：认证走 GUI askpass（或转人机接力）；认证后用 `echo __agent_probe__` 确认控制权；终端数尽量少，多开有理由且已告知用户
-- [ ] 远端写入都在 `write_root`（= `~/dsh-work`）之下（或在用户明确要求的指定路径）
-- [ ] 首次写入前核对目录属主/权限（必要时 `umask 077`/`chmod`），并确认 `df`/配额充足
-- [ ] 写操作、sudo、删文件、提交作业都先向用户确认并展示命令
-- [ ] 远端长任务在 tmux/nohup 中，输出写文件，轮询读取
-- [ ] 完整输出已落盘（`--log`），上下文只保留 tail
-- [ ] 失败/超时/主机密钥异常已如实报告，未强行重试
+- [ ] 认证方式已确定（`LOCAL_HOSTS.md` 或 `check`），Track 正确；主机密钥异常已停手（§7）
+- [ ] 密码/二次验证主机走 GUI askpass 或人机接力，认证后用 `echo __agent_probe__` 确认控制权；终端少且多开有理由
+- [ ] 写入限 `write_root`（`~/dsh-work`）或用户指定路径，首次写入前核对属主/权限及 `df`/配额
+- [ ] 写操作、sudo、删文件、提交作业都先确认并展示命令
+- [ ] 长任务在 tmux/nohup/sbatch，完整输出 `--log` 落盘，上下文只留 tail
+- [ ] 失败/超时已如实报告，未强行重试
 
 ## 9. 脚本自测
 
