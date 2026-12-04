@@ -22,9 +22,34 @@ git clone git@github.com:Shihang-Hu/dsh-skills.git "$env:USERPROFILE\.dsh\skills
 
 若该目录已有其他技能，把需要的子目录复制进去即可。各技能的详细用法、约束与故障排查见其 `SKILL.md`。
 
+DSH 只扫技能根的一层：每个子目录取其 `SKILL.md`，根下平铺的 `*.md` 也作为技能候选（因此本 `README.md` 会被扫描一次并因缺 frontmatter 自动忽略，属预期）；`**/SKILL.md` 递归发现不支持。会话目录只渲染技能的 `name` 与 `description`（`whenToUse`/`metadata` 不参与目录），所以触发条件都写进 `description`；发 `/技能名` 也可直接调用（仅用户消息生效）。`description` 先折叠空白，再按 500 字符截断（DSH 的 `catalogDescriptionMaxLength` 默认值，可配置）。
+
+技能内的脚本、`references/` 等资源按需读取：`SKILL.md` 中的相对路径以技能目录为基准。
+
+## 新增技能
+
+目录名即技能名（kebab-case），目录内至少 `SKILL.md`；脚本放 `scripts/`，单测命名为 `test_*.py`：
+
+```markdown
+---
+name: my-skill
+description: 一句话说明能力与触发条件（写在这里，≤500 字符）。
+metadata:
+  version: "1.0"
+  updated: "2026-12-05"
+---
+
+# 标题
+
+## 硬约束
+- ……
+```
+
+约定：`version` 与 `updated`（YYYY-MM-DD）随内容更新；`SKILL.md` 里以 `scripts/<文件>` 引用脚本，脚本要么被引用、要么被其他脚本 import（否则自检报死脚本）；改完在 README 技能表补一行，并跑 `python tools/check_skills.py --tests`。
+
 ## 自检
 
-仓库根目录自带只读自检脚本（仅用标准库）。改动技能后先跑：
+仓库根自带只读自检脚本（仅用标准库）：
 
 ```powershell
 python tools/check_skills.py                          # 结构校验（快）
@@ -32,19 +57,27 @@ python tools/check_skills.py --tests                  # 结构 + 各技能单测
 python -m unittest discover -s tools -p "test_*.py"   # 自检脚本自身的单测
 ```
 
-校验：每个技能目录有 `SKILL.md`、frontmatter 必填字段齐全、`name` 为 kebab-case 且与目录名一致、`description` ≤ 500 字符（超出会被会话目录截断）、无 DSH 会整体忽略的旧字段、文本文件为合法 UTF-8、`scripts/*.py` 语法可编译、`SKILL.md` 引用的脚本存在且无死脚本（`test_*.py` 豁免）、README 技能表覆盖全部技能；加 `--tests` 还要求每个技能的 `test_*.py` 至少收集到 1 个测试。
+校验项（依据本机 DSH 0.2.2-rc.5 源码核对，0.2.x 通用）：
+
+- 结构：每个技能目录有 `SKILL.md`；frontmatter 必填 `name`/`description`，`name` 为 kebab-case 且等于目录名；无 DSH 会整体忽略的旧驼峰字段，未知字段按笔误报错；正文非空。
+- 元数据：`metadata` 为仓库约定，须含 `version`（数字点分，建议加引号）与 `updated`（YYYY-MM-DD）。
+- 文本：`description` ≤500 字符；文本文件为无 BOM 的合法 UTF-8（`SKILL.md` 带 BOM 会让 DSH 解析不了 frontmatter）；CRLF 与 LF 均可。
+- YAML 子集：只允许顶层单行标量 + `metadata` 下两空格缩进的一级映射；块标量（`|`/`>`）等自检无法核对的写法直接报错，避免「DSH 能解析、自检却漏检」。
+- 脚本：`scripts/*.py` 语法可解析且不越出 README 声明的最低版本 Python 3.9；`SKILL.md` 引用的 `scripts/<文件>`（任意扩展名）必须存在；无既未提及也未被 import 的死脚本（`test_*.py` 豁免）。
+- README：技能表覆盖全部技能、不链接不存在的目录。
+- `--tests`：每个技能至少收集到 1 个测试且全部通过（防止测试写坏后静默通过）。
 
 ### 自动触发
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 Ubuntu 与 Windows runner（Python 3.12）上各跑一遍同一套命令，两者都通过才算通过：
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 Ubuntu 与 Windows runner 上各跑 Python 3.12/3.14 两档，全部通过才算通过：
 
 | 行为 | 是否触发 |
 |---|---|
 | `git push`（任意分支，含直接推 `main`） | 是 |
-| Pull request（创建/更新） | 是（fork PR 首次需维护者批准） |
+| Pull request（创建/更新；fork PR 首次需维护者批准） | 是 |
 | 手动触发 | 是：Actions 页 Run workflow，或 `gh workflow run skills-check` |
 
-同一 PR/分支连续推送时，尚未跑完的旧运行会被自动取消。PR 分支上的 push 会同时命中 `push` 与 `pull_request` 两条规则，因此可能看到两次运行，属正常。运行记录见 [Actions](https://github.com/Shihang-Hu/dsh-skills/actions/workflows/ci.yml)。
+同一 PR/分支连续推送时，尚未跑完的旧运行会被自动取消；PR 分支上的 push 会同时命中 `push` 与 `pull_request` 两条规则，可能看到两次运行，属正常。运行记录见 [Actions](https://github.com/Shihang-Hu/dsh-skills/actions/workflows/ci.yml)。
 
 可选：让本地 commit 前也跑一遍结构自检（一次性配置，只作用于当前克隆）：
 
@@ -53,7 +86,7 @@ git config core.hooksPath .githooks   # 启用（git commit --no-verify 可跳�
 git config --unset core.hooksPath     # 停用
 ```
 
-改动任一技能的脚本后，也可单独运行该技能单测（不建立 SSH/Zotero 连接、不联网）：
+改动某技能脚本后也可单独运行该技能单测（纯本地，不联网、不建立 SSH/Zotero 连接）：
 
 ```powershell
 python -m unittest discover -s paper-translation/scripts -p "test_*.py"
@@ -61,14 +94,12 @@ python -m unittest discover -s ssh-remote-ops/scripts -p "test_*.py"
 python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
 ```
 
-DSH 的会话目录只渲染 `name` + `description`（`description` 上限 500 字符，超出截断），`whenToUse`/`metadata` 不参与模型路由——触发条件请写进 `description`。
-
 ## 环境
 
-- Python 3.9+（`zotero-meta-calibrate`、`ssh-remote-ops` 仅标准库；`paper-translation` 裁图脚本另需 Pillow，`crop_book_figures.py` 还需 numpy）
-- `paper-translation`：可选 `pdftotext` / `pdftoppm`（poppler 或 MiKTeX）与 LaTeX 环境
-- `zotero-meta-calibrate`：Zotero 10+（本地 API 与写入授权）；使用 BBT 校验时需安装 Better BibTeX
-- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
+- Python 3.9+（语法下限由自检门禁）；CI 在 3.12/3.14 上跑全部单测
+- `paper-translation`：可选 `pdftotext`/`pdftoppm`（poppler 或 MiKTeX）与 LaTeX 环境；裁图脚本需 Pillow，`crop_book_figures.py` 另需 numpy
+- `zotero-meta-calibrate`：Zotero（本机 10.0.8 验证；需开启本地 API 与写入授权）；用 BBT 校验时需安装 Better BibTeX
+- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`/`sftp`）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
 
 ## 许可
 
