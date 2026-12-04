@@ -143,9 +143,11 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
     """
     if not isinstance(proposal, dict):
         raise ProposalError("提案必须是 JSON 对象")
-    key = (proposal.get("key") or "").strip()
-    if not key:
-        raise ProposalError("提案缺少 key")
+    # 提案由人/代理手写：类型不符时按提案无效跳过，不能让 apply 整体 traceback
+    raw_key = proposal.get("key")
+    if not isinstance(raw_key, str) or not raw_key.strip():
+        raise ProposalError("提案缺少字符串 key")
+    key = raw_key.strip()
     if key != current.get("key"):
         raise ProposalError(f"提案 key={key} 与条目不符（{current.get('key')}）")
     version = proposal.get("version")
@@ -157,7 +159,10 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
     patch: dict = {"key": key, "version": version}
 
     cur_type = current.get("itemType", "")
-    target_type = (proposal.get("itemType") or cur_type).strip()
+    raw_type = proposal.get("itemType")
+    if raw_type is not None and not isinstance(raw_type, str):
+        raise ProposalError("提案 itemType 必须是字符串")
+    target_type = (raw_type or cur_type).strip()
     if target_type and target_type != cur_type:
         if not allow_type_change:
             warnings.append(f"建议改条目类型 {cur_type} → {target_type}，未启用 --allow-type-change，已忽略")

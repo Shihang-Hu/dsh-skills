@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import importlib
 import io
@@ -311,6 +312,47 @@ class LayoutScalingTest(unittest.TestCase):
         cands = crop_book_figures.find_caption(pages, "2.1", page_widths=[500.0])
         self.assertEqual(len(cands), 1)
         self.assertEqual(cands[0]["style"], "right")
+
+
+class ParamValidationTest(unittest.TestCase):
+    """参数校验：--figs 不能为空、--dpi 须为正整数，均在调用外部工具前报错退出。"""
+
+    def test_positive_int_accepts_positive_and_rejects_rest(self):
+        self.assertEqual(crop_book_figures.positive_int("200"), 200)
+        for bad in ("0", "-5", "abc"):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                crop_book_figures.positive_int(bad)
+
+    def test_main_rejects_empty_figs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--pdf", str(Path(tmp) / "no.pdf"),
+                 "--figs", "", "--out", str(Path(tmp) / "out")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("--figs", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_main_rejects_nonpositive_dpi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--pdf", str(Path(tmp) / "no.pdf"),
+                 "--figs", "4.1", "--dpi", "0", "--out", str(Path(tmp) / "out")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("应为正整数", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+
+class ToolPathTemplatesTest(unittest.TestCase):
+    """MiKTeX 候选路径不得写死本机用户名（技能目录会同步到其他机器/账户）。"""
+
+    def test_miktex_templates_do_not_hardcode_home(self):
+        home = os.path.expanduser("~").lower()
+        if len(home) <= 3:  # 例如 "/" 的极端 HOME，跳过避免误报
+            self.skipTest("HOME 过短，无法判断")
+        for template in crop_book_figures.MIKTEX_TEMPLATES:
+            self.assertNotIn(home, template.lower())
 
 
 if __name__ == "__main__":

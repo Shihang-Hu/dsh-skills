@@ -53,6 +53,17 @@ class BuildPatchTest(unittest.TestCase):
         self.assertNotIn("creators", patch)
         self.assertEqual(changes, [])
 
+    def test_non_string_key_raises_proposal_error(self):
+        # 提案由人/代理手写：类型不符应是「该条提案无效」，不能抛 AttributeError 让 apply 整体崩溃
+        proposal = {"key": 123, "version": 7}
+        with self.assertRaises(zc_patch.ProposalError):
+            zc_patch.build_patch(self._current(), proposal)
+
+    def test_non_string_item_type_raises_proposal_error(self):
+        proposal = {"key": "FXHWG9CX", "version": 7, "itemType": ["journalArticle"]}
+        with self.assertRaises(zc_patch.ProposalError):
+            zc_patch.build_patch(self._current(), proposal)
+
 
 class CslCreatorIssuesTest(unittest.TestCase):
     """BBT 渲染校验：CSL 用 non-dropping-particle 表示 von/van 前缀，不能误报。"""
@@ -154,6 +165,16 @@ class UrlPolicyTest(unittest.TestCase):
             drop_url_change=False, allow_clear=True)
         self.assertEqual(patch.get("url"), "")
         self.assertTrue(any("清空" in c for c in changes))
+
+    def test_fill_empty_url_is_allowed_by_default(self):
+        # 保护的是「用户已有 url」；库内 url 为空时补上链接不算覆盖现值，不需要 --allow-url-change
+        cur = self._current()
+        cur["url"] = ""
+        patch, changes, warnings = zc_patch.build_patch(
+            cur, self._proposal({"url": "https://new.example/paper"}))
+        self.assertEqual(patch.get("url"), "https://new.example/paper")
+        self.assertTrue(any("url" in c for c in changes))
+        self.assertEqual(warnings, [])
 
 
 class CreatorsValidationTest(unittest.TestCase):

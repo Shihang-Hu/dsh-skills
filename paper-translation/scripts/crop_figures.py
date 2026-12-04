@@ -15,7 +15,11 @@ from statistics import median
 
 from PIL import Image
 
-MIKTEX = r"C:\Users\user\AppData\Local\Programs\MiKTeX\miktex\bin\x64"
+# MiKTeX 候选路径用环境变量模板，避免写死本机用户名（技能目录会同步到其他机器/账户）；调用时展开。
+MIKTEX_TEMPLATES = (
+    r"%LOCALAPPDATA%\Programs\MiKTeX\miktex\bin\x64",
+    r"%ProgramFiles%\MiKTeX\miktex\bin\x64",
+)
 WORD_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]+)</word>')
 CAPTION_NUM_RE = re.compile(r"^\d+\.$")
 
@@ -27,10 +31,22 @@ def reconfigure(stream):
         pass
 
 
+def positive_int(s):
+    """argparse 类型：正整数（--dpi 用；0/负数会让 pdftoppm 失败或产出空图）。"""
+    try:
+        v = int(s)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"应为正整数: {s!r}")
+    if v <= 0:
+        raise argparse.ArgumentTypeError(f"应为正整数: {s!r}")
+    return v
+
+
 def find_tool(name, explicit):
     if explicit and os.path.exists(explicit):
         return explicit
-    for c in [os.path.join(MIKTEX, name + ".exe"), name]:
+    miktex = [os.path.join(os.path.expandvars(d), name + ".exe") for d in MIKTEX_TEMPLATES]
+    for c in [*miktex, name]:
         try:
             subprocess.run([c, "-v"], capture_output=True, timeout=10)
             return c
@@ -123,7 +139,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdf", required=True)
     ap.add_argument("--out", default="figures")
-    ap.add_argument("--dpi", type=int, default=200)
+    ap.add_argument("--dpi", type=positive_int, default=200, help="渲染 dpi（正整数，默认 200）")
     ap.add_argument("--anchors", default="", help='例: "1:row).;2:reference."')
     ap.add_argument("--boxes", default="", help='精确框覆盖，例: "6:7:56,300,556,700"（图号:页码:x0,y0,x1,y1）')
     ap.add_argument("--pdftotext"); ap.add_argument("--pdftoppm")

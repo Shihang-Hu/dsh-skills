@@ -175,20 +175,20 @@ class BoundedTest(unittest.TestCase):
 
 
 class ExecuteTest(unittest.TestCase):
-    def test_timeout_returns_124(self) -> None:
+    def test_timeout_returns_124_and_flag(self) -> None:
         code = [sys.executable, "-c", "import time; time.sleep(5)"]
         started = time.monotonic()
-        _, _, exit_code, elapsed = ssh_run.execute(
-            code, timeout=0.2, stdin_file=None, inherit_stdin=False)
-        self.assertEqual(exit_code, 124)
+        result = ssh_run.execute(code, timeout=0.2, stdin_file=None, inherit_stdin=False)
+        self.assertEqual(result.exit_code, 124)
+        self.assertTrue(result.timed_out)
         self.assertLess(time.monotonic() - started, 4.0)
-        self.assertLess(elapsed, 4.0)
+        self.assertLess(result.elapsed, 4.0)
 
     def test_exit_code_propagates(self) -> None:
         code = [sys.executable, "-c", "raise SystemExit(7)"]
-        _, _, exit_code, _ = ssh_run.execute(
-            code, timeout=10, stdin_file=None, inherit_stdin=False)
-        self.assertEqual(exit_code, 7)
+        result = ssh_run.execute(code, timeout=10, stdin_file=None, inherit_stdin=False)
+        self.assertEqual(result.exit_code, 7)
+        self.assertFalse(result.timed_out)
 
 
 class WriteLogTest(unittest.TestCase):
@@ -216,7 +216,8 @@ class MainDryRunTest(unittest.TestCase):
 
     def test_timeout_prints_hint(self) -> None:
         original = ssh_run.execute
-        ssh_run.execute = lambda *a, **k: (b"", b"", 124, 0.1)
+        ssh_run.execute = lambda *a, **k: ssh_run.ExecutionResult(
+            b"", b"", 124, 0.1, timed_out=True)
         try:
             out, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -225,6 +226,80 @@ class MainDryRunTest(unittest.TestCase):
             ssh_run.execute = original
         self.assertEqual(code, 124)
         self.assertIn("超时", err.getvalue())
+
+
+class RunCommandTest(unittest.TestCase):
+    """cmd_run 的输出治理与本地错误分支（execute 全部 mock，不建立连接）。"""
+
+    def _run(self, result: ssh_run.ExecutionResult, argv: list[str]) -> tuple[int, str, str]:
+        with mock.patch.object(ssh_run, "execute", return_value=result):
+            return run_capture(argv)
+
+    def test_success_prints_bounded_output_and_summary(self) -> None:
+        result = ssh_run.ExecutionResult(b"line1\nline2\nline3\n", b"warn\n", 0, 0.12)
+        code, out, err = self._run(result, ["run", "h", "--tail", "2", "--", "echo", "x"])
+        self.assertEqual(code, 0)
+        self.assertIn("[stderr]\nwarn", out)
+        self.assertNotIn("line1", out)
+        self.assertIn("已省略前", out)
+        self.assertIn("host=h exit=0 elapsed=0.12s", out)
+        self.assertEqual(err, "")
+
+    def test_full_prints_everything(self) -> None:
+        result = ssh_run.ExecutionResult(b"a\nb\nc\n", b"", 0, 0.01)
+        code, out, _ = self._run(result, ["run", "h", "--full", "--", "echo", "x"])
+        self.assertEqual(code, 0)
+        self.assertIn("a\nb\nc", out)
+
+    def test_log_writes_complete_output(self) -> None:
+        result = ssh_run.ExecutionResult(b"out-line\n", b"err-line\n", 3, 0.5)
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "sub" / "run.log"
+            code, out, _ = self._run(
+                result, ["run", "h", "--log", str(log), "--", "echo", "x"])
+            data = log.read_text(encoding="utf-8")
+        self.assertEqual(code, 3)
+        self.assertIn(f"日志: {log}", out)
+        self.assertIn("out-line", data)
+        self.assertIn("err-line", data)
+        self.assertIn("exit=3", data)
+
+    def test_remote_exit_124_gets_no_local_timeout_hint(self) -> None:
+        # 远端命令自身可返回 124（如远端 GNU timeout），不应误报本地超时
+        result = ssh_run.ExecutionResult(b"", b"", 124, 0.2, timed_out=False)
+        code, _, err = self._run(result, ["run", "h", "--", "timeout", "1", "sleep", "9"])
+        self.assertEqual(code, 124)
+        self.assertNotIn("本地超时", err)
+
+    def test_overflow_timeout_returns_2(self) -> None:
+        with mock.patch.object(ssh_run, "execute",
+                               side_effect=OverflowError("timestamp out of range")):
+            code, out, err = run_capture(["run", "h", "--", "true"])
+        self.assertEqual(code, 2)
+        self.assertIn("参数无效", err)
+        self.assertEqual(out, "")
+
+
+class ArgumentValidationTest(unittest.TestCase):
+    def _expect_argparse_error(self, argv: list[str]) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            ssh_run.main(argv)
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_timeout_rejects_inf(self) -> None:
+        self._expect_argparse_error(["run", "h", "--timeout", "inf", "--", "true"])
+
+    def test_timeout_rejects_nan(self) -> None:
+        self._expect_argparse_error(["run", "h", "--timeout", "nan", "--", "true"])
+
+    def test_connect_timeout_rejects_negative(self) -> None:
+        self._expect_argparse_error(["check", "h", "--connect-timeout", "-1"])
+        self._expect_argparse_error(["run", "h", "--connect-timeout", "-1", "--", "true"])
+
+    def test_connect_timeout_allows_zero(self) -> None:
+        # OpenSSH 的 ConnectTimeout=0 表示使用默认超时
+        args = ssh_run.build_parser().parse_args(["check", "h", "--connect-timeout", "0"])
+        self.assertEqual(args.connect_timeout, 0)
 
 
 LOCALIZED_ENCODINGS = ("utf-8", "gbk")
@@ -264,8 +339,9 @@ class DecodeTest(unittest.TestCase):
 
 class CheckCommandTest(unittest.TestCase):
     def test_hostname_and_user_parsed_after_probe_marker(self) -> None:
-        def fake_execute(*_args: object, **_kwargs: object) -> tuple[bytes, bytes, int, float]:
-            return b"Welcome to the lab\nSSH_PROBE_OK\nbox01\nuser\n", b"", 0, 0.1
+        def fake_execute(*_args: object, **_kwargs: object) -> ssh_run.ExecutionResult:
+            return ssh_run.ExecutionResult(
+                b"Welcome to the lab\nSSH_PROBE_OK\nbox01\nalice\n", b"", 0, 0.1)
 
         buffer = io.StringIO()
         with mock.patch.object(ssh_run, "execute", fake_execute), \
@@ -275,15 +351,15 @@ class CheckCommandTest(unittest.TestCase):
         payload = json.loads(buffer.getvalue().splitlines()[0])
         self.assertEqual(payload["status"], "key_ok")
         self.assertEqual(payload["hostname"], "box01")
-        self.assertEqual(payload["user"], "user")
+        self.assertEqual(payload["user"], "alice")
 
     @unittest.skipUnless(os.name == "nt", "Windows OpenSSH 的本地化转义格式")
     def test_localized_stderr_tail_is_readable(self) -> None:
         raw_err = (b"ssh: Could not resolve hostname x: "
                    b"\\262\\273\\326\\252\\265\\300\\325\\342\\321\\371\\265\\304\\326\\367\\273\\372\\241\\243 \r\n")
 
-        def fake_execute(*_args: object, **_kwargs: object) -> tuple[bytes, bytes, int, float]:
-            return b"", raw_err, 255, 0.1
+        def fake_execute(*_args: object, **_kwargs: object) -> ssh_run.ExecutionResult:
+            return ssh_run.ExecutionResult(b"", raw_err, 255, 0.1)
 
         buffer = io.StringIO()
         with mock.patch.object(ssh_run, "execute", fake_execute), \
@@ -344,16 +420,62 @@ class HostValidationTest(unittest.TestCase):
         self.assertEqual(out, "")
 
 
+class HostsCommandTest(unittest.TestCase):
+    def test_lists_aliases_from_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config"
+            config.write_text("Host alpha\nHost=beta\nHost *.wild\n", encoding="utf-8")
+            with mock.patch.object(ssh_run, "ssh_config_path", return_value=config):
+                code, out, err = run_capture(["hosts"])
+        self.assertEqual(code, 0)
+        self.assertIn("alpha", out)
+        self.assertIn("beta", out)
+        self.assertNotIn("wild", out)
+        self.assertEqual(err, "")
+
+    def test_missing_config_prints_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(ssh_run, "ssh_config_path",
+                                   return_value=Path(tmp) / "nope"):
+                code, out, _ = run_capture(["hosts"])
+        self.assertEqual(code, 0)
+        self.assertIn("没有可用的 Host 别名", out)
+
+
+class DocumentConsistencyTest(unittest.TestCase):
+    """SKILL.md 与 ssh_run.py 的关键契约必须同步（防止文档-脚本漂移）。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.skill_md = (Path(__file__).resolve().parent.parent / "SKILL.md").read_text(
+            encoding="utf-8")
+
+    def test_every_classify_status_is_documented(self) -> None:
+        for status in ssh_run.STATUS_TEXT:
+            self.assertIn(f"`{status}`", self.skill_md,
+                          f"SKILL.md 未记录 status={status}")
+
+    def test_ssh_run_options_are_documented(self) -> None:
+        for option in ("--log", "--tail", "--full", "--tty", "--stdin-file",
+                       "--stdin", "--connect-timeout", "--dry-run", "--timeout"):
+            self.assertIn(option, self.skill_md, f"SKILL.md 未记录 {option}")
+
+    def test_run_exit_codes_are_documented(self) -> None:
+        self.assertIn("124", self.skill_md)      # 本地超时
+        self.assertIn("255", self.skill_md)      # ssh 自身失败
+        self.assertIn("本地错误", self.skill_md)  # 本地参数/启动错误（2）
+
+
 class ExecuteStdinTest(unittest.TestCase):
     def test_stdin_file_is_piped(self) -> None:
         code = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read())"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "in.txt"
             path.write_text("hello", encoding="utf-8")
-            out, _, exit_code, _ = ssh_run.execute(
+            result = ssh_run.execute(
                 code, timeout=10, stdin_file=str(path), inherit_stdin=False)
-        self.assertEqual(exit_code, 0)
-        self.assertEqual(out, b"hello")
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout, b"hello")
 
 
 if __name__ == "__main__":
