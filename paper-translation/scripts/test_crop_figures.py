@@ -8,6 +8,9 @@
 """
 from __future__ import annotations
 
+import argparse
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -16,7 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import crop_figures  # noqa: E402
 
-W = 612.0  # A4/Letter 双栏页宽（pt）
+SCRIPT = Path(__file__).resolve().parent / "crop_figures.py"
+
+W = 612.0  # Letter 双栏页宽（pt）；A4 宽 595pt
 
 
 def word(x, y, text, w=30.0, h=8.0):
@@ -90,6 +95,36 @@ class AnchorBottomTest(unittest.TestCase):
         words = [(320.0, 210.0, 380.0, 216.0, "reference.")]  # 整页宽图注：末词落在右栏
         self.assertEqual(crop_figures.anchor_bottom(W, words, 200.0, 56.0, "reference."), 219.0)
         self.assertIsNone(crop_figures.anchor_bottom(W, words, 200.0, 56.0, "no-such-token"))
+
+
+class ParamValidationTest(unittest.TestCase):
+    """参数校验：--dpi 须为正整数，非法值在调用外部工具前即报错退出。"""
+
+    def test_positive_int_accepts_positive_and_rejects_rest(self):
+        self.assertEqual(crop_figures.positive_int("200"), 200)
+        for bad in ("0", "-5", "abc"):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                crop_figures.positive_int(bad)
+
+    def test_main_rejects_nonpositive_dpi_before_tool_lookup(self):
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "--pdf", "no_such.pdf",
+             "--boxes", "1:2:1,2,3,4", "--dpi", "0"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("应为正整数", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+
+class ToolPathTemplatesTest(unittest.TestCase):
+    """MiKTeX 候选路径不得写死本机用户名（技能目录会同步到其他机器/账户）。"""
+
+    def test_miktex_templates_do_not_hardcode_home(self):
+        home = os.path.expanduser("~").lower()
+        if len(home) <= 3:  # 例如 "/" 的极端 HOME，跳过避免误报
+            self.skipTest("HOME 过短，无法判断")
+        for template in crop_figures.MIKTEX_TEMPLATES:
+            self.assertNotIn(home, template.lower())
 
 
 if __name__ == "__main__":

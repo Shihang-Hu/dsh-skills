@@ -123,6 +123,22 @@ class CheckFileTest(unittest.TestCase):
             "## 摘要（ABSTRACT）\n*（原文 p.1）*\n", "## 摘要（ABSTRACT）\n"))
         self.assertIssue(issues, "缺页码标注")
 
+    def test_page_annotation_window_is_nine_lines(self):
+        # 检查器隐含格式：页码标注须在 ## 标题后 9 行内（第 9 行通过、第 10 行报错）
+        def with_filler(n):
+            return GOOD_MD.replace(
+                "## 摘要（ABSTRACT）\n*（原文 p.1）*\n",
+                "## 摘要（ABSTRACT）\n" + "填充正文。\n" * n + "*（原文 p.1）*\n")
+
+        inside, _ = self.check(with_filler(8))
+        outside, _ = self.check(with_filler(9))
+        self.assertFalse(any("缺页码标注" in x for x in inside), inside)
+        self.assertIssue(outside, "缺页码标注")
+
+    def test_missing_notes_section_is_reported(self):
+        issues, _ = self.check(GOOD_MD.replace("## 译注汇总\n", ""))
+        self.assertIssue(issues, "缺少 ## 译注汇总")
+
     def test_note_numbers_must_be_consecutive(self):
         issues, _ = self.check(GOOD_MD.replace("2. 第二条译注。", "3. 第三条译注。"))
         self.assertIssue(issues, "译注编号不连续: [1, 3]")
@@ -135,6 +151,18 @@ class CheckFileTest(unittest.TestCase):
     def test_references_section_is_rejected(self):
         issues, _ = self.check(GOOD_MD + "\n## 参考文献\n1. Someone 2024.\n")
         self.assertIssue(issues, "收录了参考文献章节")
+
+    def test_bilingual_references_section_is_rejected(self):
+        # 「## 参考文献（REFERENCES）」式双语标题也应被识别（模板致谢即双语体例）
+        issues, _ = self.check(GOOD_MD + "\n## 参考文献（REFERENCES）\n1. Someone 2024.\n")
+        self.assertIssue(issues, "收录了参考文献章节")
+
+    def test_references_heading_with_exclusion_note_is_allowed(self):
+        # 只留标题 + 「不收入」说明（既有译文体例）不算收录
+        issues, _ = self.check(
+            GOOD_MD + "\n## 参考文献（REFERENCES）\n\n"
+            "*（原文 pp.13–14，共 80 条，保留原文不译、不收入本文档。）*\n\n---\n")
+        self.assertFalse(any("参考文献" in x for x in issues), issues)
 
     def test_missing_glossary_is_reported(self):
         issues, _ = self.check(GOOD_MD.replace("| 英文 | 中译 |\n", ""))

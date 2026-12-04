@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""译文结构自检：UTF-8 / 占位残留 / 页码标注 / 图注格式 / 译注编号与内联引用 / 术语表 / 图片链接 / 符号残留 / 数值键。
+"""译文结构自检：UTF-8 / 占位残留 / 符号残留 / 标题页码 / 图注格式 / 译注编号与内联引用 / 术语表 / 图片链接 / 参考文献章节 / 数值键。
 
 用法: python check_translation.py 译文.md [更多.md ...] [--keys 关键值1,关键值2,...]
 退出码: 全部通过 0，否则 1。
@@ -100,8 +100,26 @@ def check_file(path):
                 issues.append(f"L{i} 内联引用「见译注汇总第 {n} 条」越界（共 {note_max} 条）")
 
     # 参考文献不应收录（§4：一律不译、不收入，仅在译注说明条数与所在页）
-    if re.search(r"^##\s+.*?(参考文献|REFERENCES)\s*$", t, re.M | re.I):
-        issues.append("收录了参考文献章节（§4 要求不译不收，仅在译注里说明条数与所在页）")
+    # 标题可为「## 参考文献」「## REFERENCES」或双语「## 参考文献（REFERENCES）」；
+    # 只留标题 + 「不收入/未收录」说明（斜体/引用行）不算收录，出现条目内容才报错。
+    ref = re.search(r"^##\s+.*(?:参考文献|REFERENCES)[^\n]*", t, re.M | re.I)
+    if ref:
+        seg = t[ref.end():]
+        nxt = re.search(r"^## ", seg, re.M)
+        if nxt:
+            seg = seg[:nxt.start()]
+        entries = []
+        for s in seg.splitlines():
+            s = s.strip()
+            if not s:
+                continue
+            if s[0] in "*>" and any(k in s for k in ("不收入", "未收录", "不译", "保留原文", "略")):
+                continue  # 「未收录」说明行
+            if set(s) <= {"-", "—", "_"}:
+                continue  # 分隔线
+            entries.append(s)
+        if entries:
+            issues.append("收录了参考文献章节正文（§4 要求不译不收，仅在译注里说明条数与所在页）")
 
     # 术语表
     if "| 英文 | 中译 |" not in t:
