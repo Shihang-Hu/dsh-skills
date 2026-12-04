@@ -15,14 +15,16 @@ run 示例:
   python ssh_run.py run myserver --log .tmp/job/ssh.log --timeout 60 -- ls -l ~
   python ssh_run.py run myserver --dry-run -- echo 'a b' '$HOME'
 
-退出码: 远端命令的退出码；124 表示本地超时（远端进程可能仍在运行）；
-255 表示 SSH 自身失败（连接/认证/主机密钥），此时看 [ssh] 提示。
+退出码: 远端命令的退出码（远端自身返回 124 时也原样返回）；124 表示本地超时
+（远端进程可能仍在运行，只有本地超时才打印超时提示）；255 表示 SSH 自身失败
+（连接/认证/主机密钥），此时看 [ssh] 提示；2 表示本地错误（参数非法、ssh 未找到等）。
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shlex
@@ -31,6 +33,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 SSH = shutil.which("ssh") or "ssh"
 
@@ -76,6 +79,19 @@ STATUS_TEXT = {
     "unknown_probe": "登录成功但探测输出异常：改用 ssh_run.py run HOST -- bash -lc 'hostname' 人工确认",
     "unknown": "未知失败：用 ssh -vv 复核",
 }
+
+
+class ExecutionResult(NamedTuple):
+    """execute() 的结果。
+
+    ``timed_out`` 用来区分「本地超时」与「远端命令自身以 124 退出」（如远端
+    使用 GNU timeout），两者都会把退出码 124 原样传给调用方。
+    """
+    stdout: bytes
+    stderr: bytes
+    exit_code: int
+    elapsed: float
+    timed_out: bool = False
 
 
 def _stdout_utf8() -> None:
@@ -252,8 +268,8 @@ def write_log(path: Path, argv: list[str], out: bytes, err: bytes,
 
 
 def execute(argv: list[str], *, timeout: float | None,
-            stdin_file: str | None, inherit_stdin: bool) -> tuple[bytes, bytes, int, float]:
-    """执行命令，返回 (stdout, stderr, 退出码, 耗时)。超时返回退出码 124。"""
+            stdin_file: str | None, inherit_stdin: bool) -> ExecutionResult:
+    """执行命令并返回 ExecutionResult。本地超时 exit_code=124、timed_out=True。"""
     stdin = subprocess.DEVNULL
     opened = None
     if inherit_stdin:
@@ -265,9 +281,11 @@ def execute(argv: list[str], *, timeout: float | None,
     try:
         proc = subprocess.run(argv, stdin=stdin, capture_output=True,
                               timeout=timeout if timeout and timeout > 0 else None)
-        return proc.stdout, proc.stderr, proc.returncode, time.monotonic() - started
+        return ExecutionResult(proc.stdout, proc.stderr, proc.returncode,
+                               time.monotonic() - started)
     except subprocess.TimeoutExpired as exc:
-        return (exc.stdout or b""), (exc.stderr or b""), 124, time.monotonic() - started
+        return ExecutionResult(exc.stdout or b"", exc.stderr or b"", 124,
+                               time.monotonic() - started, True)
     finally:
         if opened is not None:
             opened.close()
@@ -292,28 +310,28 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 2
     argv = build_ssh_argv(args.host, PROBE_COMMAND, connect_timeout=args.connect_timeout)
     try:
-        out, err, code, elapsed = execute(argv, timeout=args.connect_timeout + 20,
-                                          stdin_file=None, inherit_stdin=False)
+        result = execute(argv, timeout=args.connect_timeout + 20,
+                         stdin_file=None, inherit_stdin=False)
     except OSError as exc:
         print(f"[ssh] 无法启动 ssh（PATH 中未找到 OpenSSH 客户端）：{exc}", file=sys.stderr)
         return 2
-    out_text, err_text = _decode(out), _decode(err)
-    status = classify(code, out_text, err_text)
+    out_text, err_text = _decode(result.stdout), _decode(result.stderr)
+    status = classify(result.exit_code, out_text, err_text)
     lines = [line.strip() for line in out_text.splitlines() if line.strip()]
     # 登录横幅/banner 可能出现在探测输出之前，按标记定位 hostname/user
     marker = lines.index("SSH_PROBE_OK") if "SSH_PROBE_OK" in lines else -1
     payload = {
         "host": args.host,
         "status": status,
-        "exit": code,
-        "elapsed_s": round(elapsed, 2),
+        "exit": result.exit_code,
+        "elapsed_s": round(result.elapsed, 2),
         "hostname": lines[marker + 1] if marker >= 0 and len(lines) > marker + 1 else None,
         "user": lines[marker + 2] if marker >= 0 and len(lines) > marker + 2 else None,
         "stderr_tail": "\n".join(err_text.splitlines()[-3:]),
     }
     print(json.dumps(payload, ensure_ascii=False))
     print(f"结论: {STATUS_TEXT.get(status, status)}")
-    if code == 255:
+    if result.exit_code == 255:
         print(f"[ssh] 提示: {failure_hint(err_text)}")
     return 0 if status == "key_ok" else 1
 
@@ -334,16 +352,21 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(_display(argv))
         return 0
     try:
-        out, err, code, elapsed = execute(argv, timeout=args.timeout,
-                                          stdin_file=args.stdin_file,
-                                          inherit_stdin=args.stdin)
+        result = execute(argv, timeout=args.timeout,
+                         stdin_file=args.stdin_file,
+                         inherit_stdin=args.stdin)
     except OSError as exc:
         if args.stdin_file:
             print(f"[ssh] 无法读取 --stdin-file {args.stdin_file}: {exc}", file=sys.stderr)
         else:
             print(f"[ssh] 执行 ssh 失败: {exc}", file=sys.stderr)
         return 2
-    out_text, err_text = _decode(out), _decode(err)
+    except (OverflowError, ValueError) as exc:
+        # 极端 --timeout 值（如 1e300）会超出平台时间表示范围
+        print(f"[ssh] 本地执行参数无效: {exc}", file=sys.stderr)
+        return 2
+    out_text, err_text = _decode(result.stdout), _decode(result.stderr)
+    code, elapsed = result.exit_code, result.elapsed
     text = out_text
     if err_text:
         text = f"{text}\n[stderr]\n{err_text}" if text else f"[stderr]\n{err_text}"
@@ -355,7 +378,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"[ssh] 输出较长，已省略前 {omitted} 行{extra}")
     if args.log:
         try:
-            write_log(Path(args.log), argv, out, err, code, elapsed)
+            write_log(Path(args.log), argv, result.stdout, result.stderr, code, elapsed)
         except OSError as exc:
             print(f"[ssh] 日志写入失败 {args.log}: {exc}", file=sys.stderr)
         else:
@@ -366,7 +389,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     print(summary)
     if code == 255:
         print(f"[ssh] 失败提示: {failure_hint(err_text)}", file=sys.stderr)
-    if code == 124:
+    if code == 124 and result.timed_out:
         print("[ssh] 本地超时：远端命令可能仍在运行；用 tmux/nohup 启动并轮询检查，不要重复执行",
               file=sys.stderr)
     return code
@@ -383,14 +406,25 @@ def positive_int(value: str) -> int:
     return number
 
 
+def non_negative_int(value: str) -> int:
+    """argparse 用：只接受非负整数（OpenSSH 的 ConnectTimeout 允许 0=默认）。"""
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"需要非负整数: {value!r}") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError(f"需要非负整数: {value!r}")
+    return number
+
+
 def positive_float(value: str) -> float:
-    """argparse 用：只接受正数。"""
+    """argparse 用：只接受有限正数（inf 会让平台时间转换溢出）。"""
     try:
         number = float(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"需要正数: {value!r}") from exc
-    if not (number > 0):
-        raise argparse.ArgumentTypeError(f"需要正数: {value!r}")
+        raise argparse.ArgumentTypeError(f"需要有限正数: {value!r}") from exc
+    if not math.isfinite(number) or not (number > 0):
+        raise argparse.ArgumentTypeError(f"需要有限正数: {value!r}")
     return number
 
 
@@ -406,17 +440,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = sub.add_parser("check", help="探测主机认证方式（只读）")
     check.add_argument("host")
-    check.add_argument("--connect-timeout", type=int, default=6,
-                       help="连接超时秒数，默认 6")
+    check.add_argument("--connect-timeout", type=non_negative_int, default=6,
+                       help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 6")
 
     run = sub.add_parser("run", help="在远端正执行一条命令行")
     run.add_argument("host")
     run.add_argument("--log", default=None, help="把完整 stdout/stderr 写到该路径")
     run.add_argument("--timeout", type=positive_float, default=None,
-                     help="本地超时秒数（必须为正数；超时退出码 124；远端进程可能仍在运行）")
+                     help="本地超时秒数（有限正数；本地超时退出码 124；远端进程可能仍在运行）")
     run.add_argument("--tail", type=positive_int, default=120,
-                     help="最多打印最后 N 行（正整数），默认 120")
-    run.add_argument("--full", action="store_true", help="打印全部输出（不截断）")
+                     help="最多打印最后 N 行（正整数），默认 120；--full 时忽略")
+    run.add_argument("--full", action="store_true", help="打印全部输出（覆盖 --tail 截断）")
     run.add_argument("--tty", action="store_true",
                      help="申请远端伪终端（-tt）；用于确需 TTY 的命令，不用于密码认证")
     stdin_group = run.add_mutually_exclusive_group()
@@ -424,8 +458,8 @@ def build_parser() -> argparse.ArgumentParser:
                              help="把本地文件作为远端命令的 stdin")
     stdin_group.add_argument("--stdin", action="store_true",
                              help="继承本地 stdin（谨慎：可能阻塞）")
-    run.add_argument("--connect-timeout", type=int, default=10,
-                     help="连接超时秒数，默认 10")
+    run.add_argument("--connect-timeout", type=non_negative_int, default=10,
+                     help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 10")
     run.add_argument("--dry-run", action="store_true", help="只打印将要执行的 ssh 命令行")
     run.add_argument("remote", nargs="*",
                      help="-- 之后的远端命令与参数")
