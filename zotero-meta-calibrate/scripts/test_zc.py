@@ -6,10 +6,16 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import zc
+import zc_pdf
 
 
 class BuildRevertPatchTest(unittest.TestCase):
@@ -117,6 +123,79 @@ class SelectProposalsTest(unittest.TestCase):
             self._p("K3", confidence="high"),
         ], min_confidence="high")
         self.assertEqual([p["key"] for p in out], ["K3"])
+
+    def test_non_string_key_is_skipped(self):
+        out, text = self._run([self._p(123), self._p("K2", confidence="high")])
+        self.assertEqual([p["key"] for p in out], ["K2"])
+        self.assertIn("缺少字符串 key", text)
+
+    def test_non_string_citekey_is_ignored_not_crash(self):
+        out, text = self._run([self._p("K1", citekey=5), self._p("K2")])
+        self.assertEqual([p["key"] for p in out], ["K1", "K2"])
+        self.assertIn("非字符串 citekey", text)
+
+
+class CitekeySourceLabelTest(unittest.TestCase):
+    """写后校验的 citekey 来源说明必须按实际取到值的来源统计，而不是看 BBT 是否可用。"""
+
+    def test_bbt_only(self):
+        self.assertEqual(zc.citekey_source_label(["K1"], {"K1": "Lu2021a"}, {}), "BBT")
+
+    def test_bbt_available_but_no_key_falls_back_to_item_field(self):
+        # 历史缺陷：bbt_ok=True 就写死「BBT」，即使 citationkey 调用没返回、实际用的是条目字段
+        self.assertEqual(
+            zc.citekey_source_label(["K1"], {}, {"K1": "Lu2021a"}), "Zotero citationKey 字段")
+
+    def test_mixed_sources(self):
+        label = zc.citekey_source_label(["K1", "K2"], {"K1": "Lu2021a"}, {"K2": "Kang2020"})
+        self.assertIn("BBT", label)
+        self.assertIn("citationKey", label)
+
+    def test_no_source(self):
+        self.assertEqual(zc.citekey_source_label(["K1"], {}, {}), "无（无法校验）")
+
+    def test_blank_values_count_as_missing(self):
+        self.assertEqual(zc.citekey_source_label(["K1"], {"K1": "  "}, {}), "无（无法校验）")
+
+
+class RevertLogGuardTest(unittest.TestCase):
+    """applied-*.json 可能被人工改过：缺 key 的条目应跳过并提示，不能 KeyError traceback。"""
+
+    def test_items_without_key_are_skipped_instead_of_crashing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "applied-20261205-000000000.json"
+            log.write_text(json.dumps({"items": [{"old": {"title": "T"}}, "not-a-dict"]}),
+                           encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = zc.cmd_revert(SimpleNamespace(log=str(log), out="", dry_run=True, yes=True))
+        text = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("缺少字符串 key", text)
+        self.assertIn("没有可回滚的条目", text)
+
+
+class PdfToolDetectionTest(unittest.TestCase):
+    """pdftotext 探测不得硬编码本机用户名（技能目录可能同步到其他机器/账户）。"""
+
+    def test_templates_do_not_hardcode_home_directory(self):
+        home = os.path.expanduser("~").lower()
+        if len(home) <= 3:  # 例如 "/" 之类的极端 HOME，跳过避免误报
+            self.skipTest("HOME 过短，无法判断")
+        for template in zc_pdf._TEMPLATES:
+            self.assertNotIn(home, template.lower())
+
+    @unittest.skipUnless(os.name == "nt", "仅 Windows 有 LOCALAPPDATA")
+    def test_localappdata_template_expands(self):
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            self.skipTest("本机未设置 LOCALAPPDATA")
+        expanded = [os.path.expandvars(t) for t in zc_pdf._TEMPLATES]
+        self.assertTrue(any(p.startswith(local) for p in expanded))
+
+    def test_find_pdftotext_returns_path_or_none(self):
+        found = zc_pdf.find_pdftotext()
+        self.assertTrue(found is None or isinstance(found, str))
 
 
 if __name__ == "__main__":

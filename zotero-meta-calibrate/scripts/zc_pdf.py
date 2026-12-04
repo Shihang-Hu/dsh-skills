@@ -7,18 +7,26 @@ import shutil
 import subprocess
 from pathlib import Path
 
-_CANDIDATES = [
-    os.environ.get("PDFTOTEXT", ""),
-    "pdftotext",
-    r"C:\Users\user\AppData\Local\Programs\MiKTeX\miktex\bin\x64\pdftotext.exe",
-    r"C:\Program Files\MiKTeX\miktex\bin\x64\pdftotext.exe",
-    "/usr/bin/pdftotext",
-    "/usr/local/bin/pdftotext",
+# MiKTeX 候选路径用环境变量模板，不写死用户名（技能目录可能同步到其他机器/账户）；
+# 每次调用时展开，PDFTOTEXT 环境变量在导入后修改也能生效。
+_TEMPLATES = [
+    r"%LOCALAPPDATA%\Programs\MiKTeX\miktex\bin\x64\pdftotext.exe",
+    r"%ProgramFiles%\MiKTeX\miktex\bin\x64\pdftotext.exe",
 ]
 
 
+def _candidates() -> list[str]:
+    return [
+        os.environ.get("PDFTOTEXT", ""),
+        "pdftotext",
+        *(os.path.expandvars(t) for t in _TEMPLATES),
+        "/usr/bin/pdftotext",
+        "/usr/local/bin/pdftotext",
+    ]
+
+
 def find_pdftotext() -> str | None:
-    for cand in _CANDIDATES:
+    for cand in _candidates():
         if not cand:
             continue
         exe = shutil.which(cand) if not cand.lower().endswith(".exe") else (cand if Path(cand).exists() else None)

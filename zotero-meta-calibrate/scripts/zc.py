@@ -389,11 +389,16 @@ def select_proposals(proposals: list[dict], *, only: set[str], skip: set[str], m
     out = []
     kept = 0
     for p in proposals:
-        key = (p.get("key") or "").strip()
-        ck = (p.get("citekey") or "").strip()
+        # 提案由人/代理手写：key/citekey 类型不符时跳过该条，不能让 apply 整体 traceback
+        raw_key = p.get("key")
+        key = raw_key.strip() if isinstance(raw_key, str) else ""
         if not key:
-            print(f"  ! 跳过缺少 key 的提案：{str(p)[:80]}")
+            print(f"  ! 跳过缺少字符串 key 的提案：{str(p)[:80]}")
             continue
+        raw_ck = p.get("citekey")
+        if raw_ck is not None and not isinstance(raw_ck, str):
+            print(f"  ! 忽略非字符串 citekey（{key}）：{raw_ck!r}")
+        ck = raw_ck.strip() if isinstance(raw_ck, str) else ""
         if (only and key not in only and ck not in only) or (key in skip or ck in skip):
             continue
         raw_decision = p.get("decision")
@@ -419,6 +424,24 @@ def select_proposals(proposals: list[dict], *, only: set[str], skip: set[str], m
     if kept:
         print(f"  · decision=keep 的提案 {kept} 条，无需写回（已确认无需改动）")
     return out
+
+
+def citekey_source_label(keys: list[str], bbt_keys: dict[str, str], api_keys: dict[str, str]) -> str:
+    """写后校验输出与日志里的 citekey 来源说明：按实际取到值的来源统计，不按 BBT 是否可用猜。
+
+    BBT 可能可用但 item.citationkey 调用失败/未返回某些 key，此时实际来源是条目自带
+    citationKey 字段；混用时两种来源都注明。
+    """
+    bbt_n = sum(1 for k in keys if (bbt_keys.get(k) or "").strip())
+    api_n = sum(1 for k in keys
+                if not (bbt_keys.get(k) or "").strip() and (api_keys.get(k) or "").strip())
+    if bbt_n and not api_n:
+        return "BBT"
+    if api_n and not bbt_n:
+        return "Zotero citationKey 字段"
+    if bbt_n and api_n:
+        return "BBT + Zotero citationKey 字段（混合）"
+    return "无（无法校验）"
 
 
 # ---------- apply ----------
@@ -456,7 +479,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
 
         api_pre = api_ck(current)
         pre_ck = {k: (bbt_pre.get(k) or api_pre.get(k, "")) for k in keys}
-        citekey_source = "BBT" if bbt_ok else ("Zotero citationKey 字段" if any(pre_ck.values()) else "无（无法校验）")
+        citekey_source = citekey_source_label(keys, bbt_pre, api_pre)
 
         diffs: list[dict] = []
         skipped: list[str] = []
@@ -727,7 +750,12 @@ def build_revert_patch(item_log: dict, cur_data: dict, cur_version: int) -> tupl
 
 def cmd_revert(args: argparse.Namespace) -> int:
     log = load_json(Path(args.log).expanduser().resolve())
-    items = log.get("items") or []
+    raw_items = log.get("items") or []
+    # 日志可被人工改过：缺 key 的条目无法定位 Zotero 条目，跳过而不是 KeyError
+    items = [it for it in raw_items
+             if isinstance(it, dict) and isinstance(it.get("key"), str) and it["key"].strip()]
+    if len(items) != len(raw_items):
+        print(f"  ! 日志中有 {len(raw_items) - len(items)} 条缺少字符串 key，已跳过")
     if not items:
         print("日志中没有可回滚的条目。")
         return 0
