@@ -231,11 +231,19 @@ def _author_names_crossref(src: dict) -> list[str]:
 
 
 def _author_names_openalex(src: dict, *, prefer_raw: bool = True) -> list[str]:
+    """OpenAlex 姓名：raw_author_name 是出版方原始串，display_name 是消歧产物，不可当证据。
+
+    默认只取 raw；只要有一位作者缺 raw 就整源不做姓名比对（返回 []），
+    既不回退 display，也避免缺项被误报成「作者数量不一致」。
+    """
     out = []
     for a in src.get("authors", []):
-        name = (a.get("raw") if prefer_raw else "") or a.get("display") or a.get("raw") or ""
-        if name:
-            out.append(name)
+        name = (a.get("raw") if prefer_raw else a.get("display") or a.get("raw")) or ""
+        if not name:
+            if prefer_raw:
+                return []
+            continue
+        out.append(name)
     return out
 
 

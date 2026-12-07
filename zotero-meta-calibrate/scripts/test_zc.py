@@ -16,6 +16,7 @@ from unittest import mock
 
 import zc
 import zc_pdf
+import zc_sources
 
 
 class BuildRevertPatchTest(unittest.TestCase):
@@ -55,11 +56,35 @@ class BuildRevertPatchTest(unittest.TestCase):
         self.assertIsNone(patch)
         self.assertEqual(set(ignored), {"title", "extra"})
 
+    def test_invalid_creators_are_ignored_not_partially_written(self):
+        # 日志被人工改坏时不能静默丢/降级作者项（否则会回滚成残缺作者列表）
+        log = {"key": "K6", "old": {"creators": [
+            {"creatorType": "author", "firstName": "San", "lastName": "Lu"},
+            {"creatorType": "author", "firstName": "OnlyFirst"},
+            "junk",
+        ]}}
+        patch, ignored = zc.build_revert_patch(log, {"creators": []}, 6)
+        self.assertIsNone(patch)
+        self.assertTrue(any(g.startswith("creators") for g in ignored))
+
     def test_unchanged_whitelist_field_is_not_patched(self):
         patch, ignored = zc.build_revert_patch({"key": "K5", "old": {"title": "Same"}},
                                                {"title": "Same"}, 5)
         self.assertIsNone(patch)
         self.assertEqual(ignored, [])
+
+
+class OpenAlexAuthorNamesTest(unittest.TestCase):
+    """OpenAlex display_name 是消歧产物，不能当证据；raw 缺失时不比对姓名。"""
+
+    def test_only_raw_names_are_used(self):
+        src = {"authors": [{"raw": "San Lu", "display": "S. Lu"}]}
+        self.assertEqual(zc_sources._author_names_openalex(src), ["San Lu"])
+
+    def test_missing_raw_disables_comparison_instead_of_using_display(self):
+        src = {"authors": [{"raw": "", "display": "Ning bo Kang"},
+                           {"raw": "San Lu", "display": "S. Lu"}]}
+        self.assertEqual(zc_sources._author_names_openalex(src), [])
 
 
 class ConfirmTest(unittest.TestCase):

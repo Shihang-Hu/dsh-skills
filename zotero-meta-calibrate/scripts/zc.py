@@ -705,7 +705,7 @@ def build_revert_patch(item_log: dict, cur_data: dict, cur_version: int) -> tupl
     """由 applied-*.json 的一条日志生成回滚 PATCH，只允许白名单字段。
 
     日志可被人工改过，因此 old 不能直接拼进 PATCH：只接受 zc_patch.ALLOWED_FIELDS 中的
-    字符串字段、creators（normalize_creators）与 itemType；key/version 及其它一切字段忽略，
+    字符串字段、creators（严格校验，非法整字段忽略）与 itemType；key/version 及其它一切字段忽略，
     并在第二个返回值里列出被忽略的字段名。最后用 assert_patch_safe 兜底。
     返回 (patch, skipped)：patch=None 表示没有任何可写字段。
     """
@@ -724,6 +724,11 @@ def build_revert_patch(item_log: dict, cur_data: dict, cur_version: int) -> tupl
         if f == "creators":
             if not isinstance(v, list):
                 skipped.append(f)
+                continue
+            try:
+                zc_patch.validate_creators(v)  # 与 apply 一致：非法作者项整字段忽略，不许静默丢/降级
+            except zc_patch.ProposalError:
+                skipped.append(f"{f}（作者项非法）")
                 continue
             norm = zc_patch.normalize_creators(v)
             if not norm:  # 与 apply 一致：不写空作者列表（避免误清空作者）
@@ -792,7 +797,7 @@ def cmd_revert(args: argparse.Namespace) -> int:
                 continue
             p, ignored = build_revert_patch(it, cur_data, cur.get("version"))
             if ignored:
-                print(f"  ! {it['key']} 日志中的非白名单字段已忽略: {', '.join(ignored)}")
+                print(f"  ! {it['key']} 日志中的非白名单/非法字段已忽略: {', '.join(ignored)}")
             if p:
                 patches.append(p)
             elif ignored:

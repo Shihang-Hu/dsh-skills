@@ -107,7 +107,7 @@ class ProposalError(Exception):
     pass
 
 
-def _validate_creators(creators: object) -> None:
+def validate_creators(creators: object) -> None:
     """校验提案原始 creators 列表：静默丢弃/降级会改变作者人数或姓名切分，必须 fail-loud。
 
     - 必须是数组，且每个元素都是 JSON 对象（normalize_creators 会静默跳过非 dict）；
@@ -217,7 +217,7 @@ def build_patch(current: dict, proposal: dict, *, allow_type_change: bool = Fals
         if allowed_fields is not None and "creators" not in allowed_fields:
             warnings.append("忽略作者列表（--fields 未包含 creators）")
         else:
-            _validate_creators(creators)
+            validate_creators(creators)
             new_c = normalize_creators(creators)
             cur_c = normalize_creators(current.get("creators"))
             if not new_c:
