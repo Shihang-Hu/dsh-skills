@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """ssh-remote-ops 执行器：主机清单、认证探测、非交互远端执行。
 
-主通道是侧边栏常驻会话（keepalive_ssh.ps1，见 SKILL.md §2，始终优先）；本脚本的 run 每次
+主通道是侧边栏常驻会话（keepalive_ssh.py，见 SKILL.md §2，始终优先）；本脚本的 run 每次
 新建连接，只在终端走不通或本就需要独立连接 / 自动化时作为备用通道使用（SKILL.md §4）。
 密码/二次验证主机按 SKILL.md 的 Track B 走常驻会话（GUI askpass）。
 仅用标准库，Windows 自带 OpenSSH 客户端（ssh.exe）即可运行。
@@ -69,7 +69,7 @@ FAILURE_HINTS = [
 
 STATUS_TEXT = {
     "key_ok": "密钥认证可用 → 开/复用侧边栏常驻会话（终端始终优先，被占用可重开；run 为备用，见 SKILL.md §4）",
-    "needs_interactive": "主机会拒绝密钥，需要密码/二次验证 → Track B：常驻会话 + -Askpass（SKILL.md §3）",
+    "needs_interactive": "主机会拒绝密钥，需要密码/二次验证 → Track B：常驻会话 + --askpass（SKILL.md §3）",
     "publickey_rejected": "密钥被拒且未开放密码/键盘交互：确认公钥已加入该主机 authorized_keys",
     "missing_identity": "配置里的私钥不存在：让用户修复 ~/.ssh/config 或密钥文件后重试",
     "hostkey": "主机密钥不匹配：停止，向用户报告（可能重装系统或中间人）",
@@ -154,7 +154,8 @@ def build_ssh_argv(host: str, remote: str | list[str], *,
     """构造 ssh 调用。
 
     remote 为 list 时按 argv 语义处理：用 shlex.join 拼成一条远端 shell 命令，
-    再由 ssh 作为单个参数交给远端登录 shell。这样本地 PowerShell 无需处理嵌套引号。
+    再由 ssh 作为单个参数交给远端登录 shell。这样本地 shell（PowerShell / bash / zsh）
+    无需处理嵌套引号。
     """
     command = shlex.join(remote) if isinstance(remote, (list, tuple)) else remote
     return [

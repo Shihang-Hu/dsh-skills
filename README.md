@@ -99,7 +99,7 @@ python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
 - Python 3.9+（语法下限由自检门禁）；CI 在 3.12/3.14 上跑全部单测
 - `paper-translation`：可选 `pdftotext`/`pdftoppm`（poppler 或 MiKTeX）与 LaTeX 环境；裁图脚本需 Pillow，`crop_book_figures.py` 另需 numpy
 - `zotero-meta-calibrate`：Zotero（本机 10.0.8 验证；需开启本地 API 与写入授权）；用 BBT 校验时需安装 Better BibTeX
-- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`/`sftp`）与 PowerShell 7（`pwsh`，侧边栏常驻会话脚本 `scripts/keepalive_ssh.ps1` 需用它调用）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
+- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`/`sftp`）；全部脚本只用标准库，按 Windows / macOS / Linux 通用写、实测仅 Windows（侧边栏常驻会话脚本 `scripts/keepalive_ssh.py` 在什么 shell 里都直接 `python` 跑，不需要 PowerShell）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
 
 ## 许可
 

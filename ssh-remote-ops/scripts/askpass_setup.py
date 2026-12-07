@@ -80,10 +80,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f'  $env:SSH_ASKPASS = "{out}"')
     print('  $env:SSH_ASKPASS_REQUIRE = "force"')
     print("  ssh <别名>")
-    keepalive = HERE / "keepalive_ssh.ps1"
-    print("或直接用侧边栏常驻会话脚本（-Askpass 会自动设置上述环境变量；")
-    print("侧边栏是 Windows PowerShell 5.1，需用 pwsh -File 调用）：")
-    print(f'  pwsh -NoProfile -ExecutionPolicy Bypass -File "{keepalive}" -HostName <别名> -Askpass')
+    keepalive = HERE / "keepalive_ssh.py"
+    print("或直接用侧边栏常驻会话脚本（--askpass 会自动设置上述环境变量；")
+    print("脚本只用标准库，侧边栏是什么 shell 都直接跑）：")
+    print(f'  python "{keepalive}" <别名> --askpass')
     return 0
 
 

@@ -14,5 +14,5 @@
 ## 约定
 
 - 流程、写入边界、认证细则全部见 SKILL.md（§0 / §2 / §3），本表只记主机事实；已知主机认证方式以本表为准，不必反复 `check`；主机状态变化（新增密钥、换机、home 路径确认、新故障）时更新本表。
-- 会话命令（侧边栏是 Windows PowerShell 5.1，需 `pwsh -File`）：
-  `pwsh -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\keepalive_ssh.ps1" -HostName <别名> [-WaitHealthy | -Askpass]`
+- 会话命令（脚本只用 Python 标准库，侧边栏是什么 shell 都直接跑；POSIX 平台解释器通常叫 `python3`）：
+  `python "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\keepalive_ssh.py" <别名> [--wait-healthy | --askpass]`

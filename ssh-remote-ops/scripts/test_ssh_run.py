@@ -380,7 +380,7 @@ class CheckCommandTest(unittest.TestCase):
         self.assertEqual(out, "")
 
     def test_timeout_without_stderr_points_to_fault_window(self) -> None:
-        # Linux_new 的会话建立阻塞：本地超时且 ssh 无 stderr，应指向 SKILL.md §2.3
+        # 会话建立阻塞的故障窗口：本地超时且 ssh 无 stderr，应指向 SKILL.md §2.3
         result = ssh_run.ExecutionResult(b"", b"", 124, 20.0, timed_out=True)
         with mock.patch.object(ssh_run, "execute", return_value=result):
             code, out, _ = run_capture(["check", "box01"])
@@ -497,14 +497,13 @@ class DocumentConsistencyTest(unittest.TestCase):
         self.assertIn("本地错误", self.skill_md)  # 本地参数/启动错误（2）
 
     def test_keepalive_parameters_are_documented(self) -> None:
-        script = (Path(__file__).resolve().parent / "keepalive_ssh.ps1").read_text(
+        script = (Path(__file__).resolve().parent / "keepalive_ssh.py").read_text(
             encoding="utf-8")
-        block = script.split("param(", 1)[1].split("\n)", 1)[0]
-        params = re.findall(r"^\s+\[[^\]]+\]\s*\$(\w+)", block, re.MULTILINE)
-        self.assertIn("HostName", params)
-        for name in params:
-            self.assertIn(f"-{name}", self.skill_md,
-                          f"SKILL.md 未记录 keepalive_ssh.ps1 的 -{name}")
+        options = set(re.findall(r'add_argument\(\s*"(--[\w-]+)"', script))
+        self.assertIn("--askpass", options)  # 正则确实抓到了参数
+        for option in sorted(options):
+            self.assertIn(option, self.skill_md,
+                          f"SKILL.md 未记录 keepalive_ssh.py 的 {option}")
 
 
 class ExecuteStdinTest(unittest.TestCase):
