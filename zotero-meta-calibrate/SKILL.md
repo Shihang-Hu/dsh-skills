@@ -2,8 +2,8 @@
 name: zotero-meta-calibrate
 description: 用 DSH 的联网/PDF 能力校准 Zotero 文献元数据并安全写回：导出结构化快照（默认最近 24 小时新增，可全库）→ 联网/PDF 取证与提案 → 版本锁写回 + citekey 保护 + BBT 渲染校验。当需要修复 Zotero 中作者、标题、卷期页码、摘要等元数据错误，或核查「通过标识符更新元数据」留下的错漏时使用。
 metadata:
-  version: "1.8"
-  updated: "2026-12-05"
+  version: "2.0"
+  updated: "2026-12-08"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
@@ -22,9 +22,10 @@ metadata:
 
 ## 1. 导出（只读）
 
+**命令约定**：脚本路径记作 `$zc`，每个新 shell 里先设一次（agent 的每次工具调用、每个侧边栏终端都是新进程）——Windows PowerShell：`$zc = "$env:USERPROFILE\.dsh\skills\zotero-meta-calibrate\scripts\zc.py"`；macOS / Linux：`zc="$HOME/.dsh/skills/zotero-meta-calibrate/scripts/zc.py"`。下文命令一律写 `python "$zc"`。
+
 ```powershell
-$zc = "$env:USERPROFILE\.dsh\skills\zotero-meta-calibrate\scripts\zc.py"
-python $zc export --out .tmp/zotero-calibrate-20261205-0900          # 默认：最近 24h 新增
+python "$zc" export --out .tmp/zotero-calibrate-20261205-0900          # 默认：最近 24h 新增
 # 全库：--all   限定条数：--limit 20   时间窗：--hours 48   按类型：--types journalArticle
 # 只导某条：--citekeys Lu2021a（需 BBT；不可用时退回条目 citationKey 字段，可能不全）或 --keys <itemKey>
 # 不含 PDF：--no-pdf   PDF 页数：--pdf-pages 2   每篇文本上限：--pdf-chars 6000
@@ -37,11 +38,11 @@ python $zc export --out .tmp/zotero-calibrate-20261205-0900          # 默认：
 ## 2. 预检（可选，强烈建议）
 
 ```powershell
-python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261205-0900 --concurrency 4
+python "$zc" precheck --run .tmp/zotero-calibrate-20261205-0900 --concurrency 4
 # 只预检某条：--only Lu2021a    最多 N 条：--limit 20    另存目录：--out DIR    不查 arXiv：--no-arxiv
 ```
 
-产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的原始字段（作者、题名、卷期页、日期等）、`hints`（确定性差异提示）与 `style_diffs`（仅缩写/全名差异，**不强制改写**）。`hints` 只是线索；OpenAlex 姓名只看 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据；hints 不比较姓名内部顺序（姓/名颠倒需人工核对）。来源请求失败会自动重试（429/5xx/网络错误最多 3 次，404 视为无此 DOI）；没有命中条目、或所有条目预检失败时退出码为 1。
+产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的原始字段（作者、题名、卷期页、日期等）、`hints`（确定性差异提示）与 `style_diffs`（仅缩写/全名差异，**不强制改写**）。`hints` 只是线索；OpenAlex 姓名只用 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据——只要有一位作者缺 `raw`，该条目就整源不做姓名比对（不回退 `display`）；hints 不比较姓名内部顺序（姓/名颠倒需人工核对）。来源请求失败会自动重试（429/500/502/503/504 与网络错误共 3 次尝试，arXiv 2 次；404 视为无此 DOI、不重试）；没有命中条目、或所有条目预检失败时退出码为 1。
 
 ## 3. 校准（DSH 主导）
 
@@ -93,14 +94,14 @@ python "...\zc.py" precheck --run .tmp/zotero-calibrate-20261205-0900 --concurre
 ## 5. 写回（先 dry-run）
 
 ```powershell
-python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... --dry-run
-python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... `
+python "$zc" apply --proposals .tmp/.../proposals --run .tmp/... --dry-run
+python "$zc" apply --proposals .tmp/.../proposals --run .tmp/... `
   --min-confidence high --only Lu2021a --fields creators
 # 其它：--skip <key/citekey> 跳过指定条目；--out DIR 另存日志；--allow-type-change 才允许改条目类型；
 #       --allow-clear 才允许清空字段（提案里写 null 的字段）；--allow-url-change 才允许改/清空 url
 ```
 
-- 强烈建议每次都给 `--run`：省略后只与 Zotero 当前 version 比对，不做快照批次/citekey 交叉校验。`--out` 缺省为 run 目录（无 `--run` 时为当前目录）。
+- 强烈建议每次都给 `--run`：省略后只与 Zotero 当前 version 及当前 citekey 比对，不做快照批次/快照 citekey 交叉校验。`--out` 缺省为 run 目录（无 `--run` 时为当前目录）。
 - `--dry-run` 只打印将提交的 patch；确认无误后再真正执行（会弹 Zotero 授权窗，勾选 Always Allow 后免弹）。BBT 不可用时，dry-run 会提示 citekey 保护已改用 Zotero `citationKey` 字段兜底、渲染校验已跳过。
 - 非交互 stdin（DSH 工具环境）里 `input()` 会立即 EOF：**用户确认后加 `--yes`**；脚本检测到非交互 stdin 会打印提示并取消，不会挂起或抛 traceback。
 - 写后做三重校验：重读条目、citekey 比对、Better CSL JSON 渲染（按 author/editor 角色比对姓名切分）；异常打印并写入日志。`von`/`van`/`de` 等前缀按 CSL `non-dropping-particle` 拼回 family 后比较，不会误报粒子姓名；仅真实切分/编码错误才报告。
@@ -110,29 +111,11 @@ python "...\zc.py" apply --proposals .tmp/.../proposals --run .tmp/... `
 
 ## 6. 回滚
 
-```powershell
-python "...\zc.py" revert --log .tmp/.../applied-20261205-091500.json --dry-run
-python "...\zc.py" revert --log .tmp/.../applied-20261205-091500.json --yes    # 用户确认回滚后；非交互环境需 --yes
-```
-
-- 回滚前比对「当前 version」与日志 `versions_after`（写后版本）：不一致说明写回后又被改过，**跳过该条并告警**；版本一致时再把当前值与日志 `new` 逐字段比对（DOI 大小写、页码/卷期的连字符与空白做归一化），有分歧同样跳过；旧日志无 `versions_after` 时退回纯字段比对。日志缺 key 的条目不参与回滚并告警。
-- 回滚也只写白名单字段：日志 `old` 里的白名单外字段（如手工改过的 `extra`、`citationKey`、`accessDate`）会告警忽略，不会写回；`old` 中白名单字段值非法（非字符串等）同样忽略。回滚也能还原 `--allow-type-change` 造成的 `itemType` 变更。
-- 避免回滚覆盖人工修正；仍要强制回滚需先手工核对，再用日志里的 `old` 处理。
-- 产物 `reverted-<时间戳>.json`（默认写日志所在目录，`--out` 可改）；有失败条目、或有条目被跳过而没回滚任何内容时，退出码为 1。
+需要回滚时读 `references/rollback.md`：先 `revert --log <applied-*.json>` **`--dry-run`**，用户确认后再加 `--yes`（非交互环境必须给）。版本/字段比对不符的条目会被跳过以防覆盖人工修正；`reverted-<时间戳>.json` 产物与退出码说明见该文件。
 
 ## 7. 故障排查
 
-| 现象 | 处理 |
-|---|---|
-| Zotero 未运行 / 端口被占 | 报「无法连接本地 API」：启动 Zotero，确认 23119 端口未被占用；未开本地 API 时 export 报 HTTP 403，在 Zotero 设置 → 高级勾选「允许此计算机上的其他应用程序与 Zotero 通信」。端口非默认时可用环境变量 `ZOTERO_BASE_URL` / `BBT_RPC_URL` 覆盖 |
-| 写回报 401 | 授权 key 失效（Zotero 重启、授权过期）：脚本自动重新授权并重试一次；仍失败则按部分日志回滚。写授权走 `POST http://127.0.0.1:23119/api/local/authorize`；脚本不检查 Zotero 版本（本机为 10.0.8，本地 API 开关已开启） |
-| 写回报 412 | Zotero 重启导致 server-ID 过期：`write_items_chunked` 自动重新 ping + 重授权并重试一次；仍失败则见部分日志回滚 |
-| 授权弹窗异常 | 报 HTTP 429：等约一分钟再试；报「弹窗中被拒绝写入授权」：重试并在弹窗中允许（可勾选 Always Allow 免后续弹窗） |
-| 读取失败（文件不存在/JSON 损坏） | 检查 `--run`/`--log`/`--proposals` 路径与 JSON 语法；脚本以退出码 1 结束 |
-| 提案被跳过 / 写回 0 条 | 按输出里的跳过原因逐条查：`--only`/`--skip`/`--min-confidence`/`--fields` 过滤、`decision=keep`、citekey 不符、或提案没有实际变更；`version` 不符多为导出后条目被改，重新 `export` 再校准 |
-| BBT 不可用 | 打开 Zotero 确认 BBT 插件启用（JSON-RPC：`http://127.0.0.1:23119/better-bibtex/json-rpc`）。citekey 保护改用条目自带 `citationKey` 字段兜底（输出注明来源）；BBT 渲染校验被跳过，不可当作已校验 |
-| pdftotext 缺失 | 安装 poppler/MiKTeX，或设环境变量 `PDFTOTEXT` 指向可执行文件（脚本自动探测 PATH、MiKTeX 与 `PDFTOTEXT`）；仍不可用时用 Zotero 自带 PDF 阅读器人工核对，并在提案 `notes`/分析中注明「无 PDF 证据」（`pdf_text` 是脚本产物，不要手改） |
-| BBT 渲染异常（family/given 切分不一致） | 先修库内姓名切分（如 firstName 含多 token 被拆进 family），再重新导出 `.bib`；必要时 `revert --log` 回滚 |
+现象与处置见 `references/troubleshooting.md`（Zotero 未运行 / 端口、401、412、429、读取失败、提案被跳过、BBT 不可用、pdftotext 缺失、BBT 渲染异常）。**两条硬规则**：401/412 由脚本自动重授权并重试一次，仍失败按 `applied-*.json` 部分回滚；BBT 不可用时 citekey 保护降级为条目 `citationKey` 字段、渲染校验跳过，**不能当作已校验**。
 
 ## 8. 自检清单（交付前）
 

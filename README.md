@@ -98,7 +98,7 @@ python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
 
 - Python 3.9+（语法下限由自检门禁）；CI 在 3.12/3.14 上跑全部单测
 - `paper-translation`：可选 `pdftotext`/`pdftoppm`（poppler 或 MiKTeX）与 LaTeX 环境；裁图脚本需 Pillow，`crop_book_figures.py` 另需 numpy
-- `zotero-meta-calibrate`：Zotero（本机 10.0.8 验证；需开启本地 API 与写入授权）；用 BBT 校验时需安装 Better BibTeX
+- `zotero-meta-calibrate`：Zotero（本机 10.0.10 验证；需开启本地 API 与写入授权）；用 BBT 校验时需安装 Better BibTeX
 - `ssh-remote-ops`：系统自带 OpenSSH 客户端（`ssh`/`scp`/`sftp`）；脚本只用标准库，Windows / macOS / Linux 同一套（Windows 实测；macOS / Linux 的口令助手未真机实测，CI 只验证其参数与失败路径）；侧边栏常驻会话脚本 `scripts/keepalive_ssh.py` 在什么 shell 里都直接 `python` 跑；密码+二次验证主机先跑 `scripts/askpass_setup.py` 安装 GUI 口令助手（Windows 用系统自带 .NET Framework `csc` 编译 `askpass.exe`，无需装 SDK；macOS / Linux 安装 `askpass_gui.sh`，依赖 `osascript`（macOS 自带）或 `zenity` / `kdialog` / `yad` 之一）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
 
 ## 许可

@@ -2,7 +2,7 @@
 
 > 复制为 `LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，勿提交），按实际主机与本机补全。
 > 只写别名、用途、认证方式、`write_root`、排查备注；**不写密码、验证码、私钥内容**。
-> 认证方式以 `python scripts/ssh_run.py check <别名>` 的实测结果为准。
+> 认证方式以 `python "$S/ssh_run.py" check <别名>` 的实测结果为准（`S` 见 SKILL.md「命令约定」）。
 
 | 别名 | 用途/备注 | 认证方式（实测 YYYY-MM-DD） | `write_root` |
 |---|---|---|---|
