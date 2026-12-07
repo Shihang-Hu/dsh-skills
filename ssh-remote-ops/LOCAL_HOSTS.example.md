@@ -11,10 +11,8 @@
 
 `write_root` = 主机 home 下的 `dsh-work/`，即 `~/dsh-work`；站点 scratch/work 路径记在备注列备查，写入时按「`write_root` 之外」规则确认。home 路径未确认前按只读处理。
 
-## 约定（细则见 SKILL.md）
+## 约定
 
-- **常驻会话是唯一主通道**：已知主机直接开 / 复用侧边栏会话，命令都在会话里执行（包括单条命令）；`ssh_run.py run` / `scp` / 隧道是新建连接，只作例外（SKILL.md §0、§4）。
-- 会话命令（侧边栏是 Windows PowerShell 5.1，直接 `& 脚本.ps1` 会被执行策略拒绝，需 `pwsh -File`）：
+- 流程、写入边界、认证细则全部见 SKILL.md（§0 / §2 / §3），本表只记主机事实；已知主机认证方式以本表为准，不必反复 `check`；主机状态变化（新增密钥、换机、home 路径确认、新故障）时更新本表。
+- 会话命令（侧边栏是 Windows PowerShell 5.1，需 `pwsh -File`）：
   `pwsh -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts\keepalive_ssh.ps1" -HostName <别名> [-WaitHealthy | -Askpass]`
-- 已知主机的认证方式以本表为准，不必反复 `check`；写入边界、空间 / 权限、清理与密码主机认证细则见 SKILL.md §0、§2、§3。
-- 主机状态变化（新增密钥、换机、home 路径确认、新故障）时更新本表。

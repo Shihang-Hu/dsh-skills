@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import sys
 import tempfile
@@ -494,6 +495,16 @@ class DocumentConsistencyTest(unittest.TestCase):
         self.assertIn("124", self.skill_md)      # 本地超时
         self.assertIn("255", self.skill_md)      # ssh 自身失败
         self.assertIn("本地错误", self.skill_md)  # 本地参数/启动错误（2）
+
+    def test_keepalive_parameters_are_documented(self) -> None:
+        script = (Path(__file__).resolve().parent / "keepalive_ssh.ps1").read_text(
+            encoding="utf-8")
+        block = script.split("param(", 1)[1].split("\n)", 1)[0]
+        params = re.findall(r"^\s+\[[^\]]+\]\s*\$(\w+)", block, re.MULTILINE)
+        self.assertIn("HostName", params)
+        for name in params:
+            self.assertIn(f"-{name}", self.skill_md,
+                          f"SKILL.md 未记录 keepalive_ssh.ps1 的 -{name}")
 
 
 class ExecuteStdinTest(unittest.TestCase):

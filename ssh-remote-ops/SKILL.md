@@ -2,7 +2,7 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、侧边栏常驻会话（所有命令复用一条连接、断线自动重连）、非交互安全执行与输出治理、tmux/screen 长任务保活、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "2.1"
+  version: "2.2"
   updated: "2026-12-07"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
@@ -68,8 +68,8 @@ python $ssh check <别名> --connect-timeout 10
 
    `$ka` 只需在该终端里设一次；中断后在**同一终端**重跑最后一条即可（不要新开终端）。
 
-3. 脚本行为：远端依次尝试 `tmux` → `screen` → 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作）；断开自动重连，连续失败按指数退避（上限 120 s）；`-WaitHealthy` 先等健康窗口；状态行 `[dsh HH:mm:ss] ...`。
-4. 提示符出现后 `terminal_send` 发 `echo __agent_probe__` 确认控制权；返回 `The user has taken over this terminal; ...` → §2.4。约 30 s 仍无提示符而脚本显示已连接 = 撞进故障窗口：Ctrl+C，同一终端重跑（加 `-WaitHealthy`）。
+3. 脚本行为：远端依次尝试 `tmux` → `screen` → 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作）；断开自动重连，连续失败按指数退避（上限 120 s）；`-WaitHealthy` 先用 `check` 等健康窗口（探测间隔同样退避，不在故障窗口内反复向 sshd 堆积挂起连接）；状态行 `[dsh HH:mm:ss] ...`。可选参数：`-Session <名>`（远端 tmux/screen 会话名，默认 `dsh`）、`-RetrySeconds N`（重连 / 探测起始间隔秒数，默认 10）、`-CheckTimeout N`（`-WaitHealthy` 的 check 连接超时，默认 8）、`-MaxAuthFailures N`（仅 `-Askpass`：连续认证失败 N 次即停止，默认 3，0 = 不限，§3）。
+4. 提示符出现后 `terminal_send` 发 `echo __agent_probe__` 确认控制权；返回 `The user has taken over this terminal; ...` → §2.4。约 30 s 仍无提示符 = 新连接被服务端挂住（`LOCAL_HOSTS.md` 记有此类故障的主机）：按 §2.3 中断后在同一终端重跑（加 `-WaitHealthy`）。
 
 ### 2.2 执行命令（结束标记协议）
 
@@ -96,9 +96,11 @@ python $ssh check <别名> --connect-timeout 10
 
 ### 2.3 掉线、故障窗口、重连
 
-- 断开后脚本自动重连并打印 `[dsh ...] 连接结束 ... 重连`；远端 tmux/screen 作业不受影响。
-- **故障窗口**（Linux_new 实测 2026-12-07）：新连接在 sshd 会话建立阶段阻塞 45 s～28 min，**已建立会话完全不受影响**。窗口内只操作既有会话；`run`、`scp`、新终端、新隧道都会挂——不重试、不换花样试。
-- 会话卡在连接 / 长时间无提示符：Ctrl+C 结束本次 ssh，在**同一终端**重跑（加 `-WaitHealthy`）；脚本正在等窗口时保持终端别动，恢复后自动接上。停止会话：关闭终端即可（连着时 Ctrl+C 发给远端，不会停本地脚本）；远端无 tmux/screen 时普通 shell 随连接断开，长任务按 §5。
+- 断开后脚本自动重连并打印 `[dsh ...] 连接结束 ... 后重连`；远端 tmux/screen 作业不受影响。在远端 `exit` 只结束本次会话，脚本仍在（10 s 后重连）。
+- **故障窗口**（有此类故障的主机见 `LOCAL_HOSTS.md`）：新连接在 sshd 会话建立阶段阻塞，**已建立会话完全不受影响**。窗口内只操作既有会话；`run`、`scp`、新终端、新隧道都会挂——不重试、不换花样试。
+- **Ctrl+C（2026-12-07 实测）**：用 `terminal_signal(SIGINT)`（与 `terminal_send` 键入 `\x03` 等价）。**已连接**（远端提示符可用）时只发给远端，本地脚本不受影响；**连接中 / 倒计时**时会连同本地脚本一起结束，PS 提示符直接回来。
+- 会话卡在连接 / 长时间无提示符：发 `SIGINT` → 确认 PS 提示符回到本地 → 在**同一终端**重跑（加 `-WaitHealthy`）。若看到的不是 PS 提示符而是 `[dsh ...] 连接结束 ... 后重连`（循环还在），倒计时期间再发一次 `SIGINT`，提示符回来后再重跑；循环活着时不要输入命令。「认证后挂起」（如 Linux_new 的故障）未能按需复现，Ctrl+C 后同样以「PS 提示符回来」为准。脚本正在等窗口（`-WaitHealthy`）时保持终端别动，恢复后自动接上。
+- 停止常驻会话：关闭该终端即可；远端无 tmux/screen 时普通 shell 随连接断开，长任务按 §5。
 
 ### 2.4 用户接管终端
 
@@ -119,7 +121,7 @@ python $ssh check <别名> --connect-timeout 10
    原理：`SSH_ASKPASS_REQUIRE=force` 让 ssh 改用助手弹窗读输入，按键不进 DSH 终端；助手不含凭证、不写日志，密码遮码、验证码不遮码。**只用本仓库源码编译的 exe**（来路不明 / 他人拷贝的可能截获口令）。
 2. 按 §2.1 复用 / 打开终端，运行 `pwsh -NoProfile -ExecutionPolicy Bypass -File $ka -HostName <别名> -Askpass`（自动设两个环境变量；也可手工设后 `ssh <别名>`）。
 3. 桌面弹出「SSH 认证」：请用户依次输入密码与动态码（agent 不代输；输错会重弹或失败，接近 sshd / 堡垒机次数限制前停手问用户）。
-4. 提示符出现后 `echo __agent_probe__` 确认控制权；掉线重连会再次弹窗，告诉用户只需再登录这一次。
+4. 提示符出现后 `echo __agent_probe__` 确认控制权；掉线重连会再次弹窗，告诉用户只需再登录这一次。连续认证失败（弹窗被取消、密码 / 验证码错、登录宽限期超时）达 `-MaxAuthFailures`（默认 3）次时脚本停止并打印重跑命令——无人值守时不要反复重跑，先确认用户在场，避免触发账号锁定；长会话（≥5 min）后掉线不计入。
 5. 回退：askpass 不可用（非 Windows、缺 csc、ssh 不支持）或用户已接管终端 → §2.4。密码主机默认不用 `scp` / 隧道（新连接会再认证）：小文件按 §6 走会话，大文件先问用户方案。
 
 ## 4. 例外通道：`ssh_run.py run`（新建连接）
@@ -139,7 +141,7 @@ python $ssh run <别名> --dry-run -- bash -lc 'ls -l ~'
 
 ## 5. 长任务与后台
 
-- 远端长任务一律 `tmux`（无 tmux 用 `screen`，如 Linux_new 有 `/usr/bin/screen`）或 `nohup ... > log 2>&1 &`，不依赖 SSH 连接存活；本地后台 job 只保住本地 ssh 进程，`job_kill` / 宿主退出仍会断。
+- 远端长任务不依赖 SSH 连接存活。常驻会话在远端有 tmux/screen 时已处于其 `dsh` 会话内：前台跑的任务断线不丢、重连后回到原处，不必再起 tmux/screen；并行任务用 `tmux new-window -d -n <job>`、`tmux new -d -s <job>`、`screen -dmS <job>` 或 `nohup ... > log 2>&1 &`。远端无 tmux/screen 时用 `nohup`。tmux 内不带 `-d` 的 `tmux new` 会报 `sessions should be nested with care`（标准行为，`TMUX=` 前缀可绕过）。本地后台 job 只保住本地 ssh 进程，`job_kill` / 宿主退出仍会断。
 - 会话里：`nohup ... &` 立即返回；交互式长命令 `terminal_send(..., run_in_background: true)` + `job_output` 轮询；优先一条命令看多项（`tail -n 20 <log>; ls -l <out>`）。
 - 超算 / 共享登录节点（USTC 瀚海、NSCC）：登录节点禁止跑计算，必须 `sbatch`（按站点指定分区 / qos / `--mem`）；登录节点只做文件操作、看队列（`sinfo`、`squeue -u $USER`）。
 - 结束 / 清理：确认退出码与产物再删；`tmux kill-session` 属写操作，先确认（§0 第 3 条）。
@@ -173,8 +175,8 @@ scp -o BatchMode=yes <别名>:<write_root>/out/result.csv .\result.csv
 | 255 + `Too many authentication failures` | 候选密钥过多或反复探测触发 `MaxAuthTries` / fail2ban：停手，`-i` 指定私钥或让用户清理 agent 密钥，别反复 `check` / `run` |
 | `Host key verification failed` | **停止**报告：可能重装或中间人；绝不 `StrictHostKeyChecking=no` |
 | `Connection timed out` / `refused` / `Could not resolve` / `banner exchange` / `kex_exchange_identification` | 网络、VPN、端口、DNS、fail2ban、sshd 过载或中间设备：让用户确认网络，停手不重试 |
-| **新连接认证后 0 字节挂起，已建立会话正常** | sshd 会话建立阻塞（Linux_new 实测）：停手，保留既有会话等健康窗口；记录时间窗 / `check` 耗时 / `ssh -vvv` 时间戳向管理员报修，不自行改 PAM/sshd |
-| 常驻会话无提示符 / 卡住 | 故障窗口（§2.3）或远端在等 stdin / 密码 / TTY：Ctrl+C 同一终端重跑 `-WaitHealthy`，或按 §2.4 |
+| **新连接认证后 0 字节挂起，已建立会话正常** | sshd 会话建立阻塞（有此故障的主机见 `LOCAL_HOSTS.md`）：停手，保留既有会话等健康窗口；记录时间窗 / `check` 耗时 / `ssh -vvv` 时间戳向管理员报修，不自行改 PAM/sshd |
+| 常驻会话无提示符 / 卡住 | 故障窗口（§2.3）或远端在等 stdin / 密码 / TTY：按 §2.3 发 `SIGINT`、确认 PS 提示符回来后同一终端重跑 `-WaitHealthy`，或按 §2.4 |
 | 桌面弹「SSH 认证」窗口而终端无 password 提示 | askpass 的预期行为（§3），弹窗输入即可，不要另开连接 |
 | `run` 命令挂住无输出 | 远端在等 stdin / 密码 / TTY：`--tty`、`sudo -n`、加 `--timeout`，或改常驻会话 / tmux 启动 |
 
