@@ -5,7 +5,7 @@
 主通道是侧边栏常驻会话（keepalive_ssh.py，见 SKILL.md §2，始终优先）；本脚本的 run 每次
 新建连接，只在终端走不通或本就需要独立连接 / 自动化时作为备用通道使用（SKILL.md §4）。
 密码/二次验证主机按 SKILL.md 的 Track B 走常驻会话（GUI askpass）。
-仅用标准库，Windows 自带 OpenSSH 客户端（ssh.exe）即可运行。
+只用标准库，用系统自带的 OpenSSH 客户端即可运行（Windows / macOS / Linux 均有）。
 
 用法:
   python ssh_run.py hosts

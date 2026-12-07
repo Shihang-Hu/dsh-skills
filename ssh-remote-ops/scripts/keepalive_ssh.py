@@ -13,7 +13,10 @@ tmux → screen → 普通登录 shell（有 tmux/screen 时本地断线不丢�
 
 两种认证分支：
   1) Track A 密钥主机（SKILL.md §2）：默认用法；
-  2) Track B 密码 + 二次验证主机（SKILL.md §3）：加 --askpass，认证走 GUI 弹窗（仅 Windows）。
+  2) Track B 密码 + 二次验证主机（SKILL.md §3）：加 --askpass，认证走本机 GUI 口令助手
+     （Windows 用 askpass.exe，macOS / Linux 用 askpass.sh 或系统自带的 askpass）。助手依次取
+     --askpass-helper、环境变量 SSH_ASKPASS、askpass_setup.py 安装的那个、系统自带的 askpass；
+     前两个指向不存在的程序时直接报错，不换别的助手。
 
 --wait-healthy 用于"新连接会被服务端间歇挂起"的主机（LOCAL_HOSTS.md 记有此类故障，SKILL.md
 §2.3）：每次连接前先用 ssh_run.py check 等到健康窗口，等待时状态行带出 check 的 status。
@@ -23,18 +26,17 @@ Ctrl+C（SIGINT）会同时送到 ssh 和本脚本：已连接时 ssh 只把它�
 本脚本照旧等 ssh 退出；ssh 在 CTRL_C_GRACE_SECONDS 内退出、或中断发生在连接 / 等健康窗口 /
 倒计时期间，才视为用户要停掉本脚本（退出码 130）。
 
-只用标准库，Windows / macOS / Linux 通用：侧边栏是什么 shell（Windows PowerShell 5.1、
-zsh、bash）都直接 `python keepalive_ssh.py ...` 调用（POSIX 平台解释器通常叫 python3），
-不需要 PowerShell 7，也没有执行策略问题。
+只用标准库，Windows / macOS / Linux 同一套：侧边栏是什么 shell（PowerShell、zsh、bash）都直接
+`python keepalive_ssh.py ...` 调用（macOS / Linux 上解释器通常叫 python3），不依赖 PowerShell。
 
 用法:
   python keepalive_ssh.py <别名>                    # Track A
   python keepalive_ssh.py <别名> --wait-healthy     # 已知新连接间歇阻塞（SKILL.md §2.3）
-  python keepalive_ssh.py <别名> --askpass          # Track B（SKILL.md §3，仅 Windows）
+  python keepalive_ssh.py <别名> --askpass [--askpass-helper 助手]   # Track B（SKILL.md §3）
   python keepalive_ssh.py <别名> --dry-run          # 只打印 ssh 命令，不连接
 
-退出码: 0 仅 --dry-run 正常结束；2 = 本地错误（参数冲突、ssh 未找到、--askpass 缺助手）；
-130 = 用户 Ctrl+C 停止；255 = --askpass 连续认证失败达 --max-auth-failures。
+退出码: 0 仅 --dry-run 正常结束；2 = 本地错误（参数非法 / 冲突、ssh 未找到、--askpass 找不到
+口令助手）；130 = 用户 Ctrl+C 停止；255 = --askpass 连续认证失败达 --max-auth-failures。
 """
 from __future__ import annotations
 
@@ -73,6 +75,11 @@ CONNECTION_OPTIONS = [
 ]
 # 密钥主机用 BatchMode，ssh 不会卡在密码提示上；密码主机去掉它，交给 askpass 弹窗。
 BATCH_MODE = ["-o", "BatchMode=yes"]
+
+# macOS / Linux 上系统自带的 askpass 程序名（按序在 PATH 上找，取第一个）；Windows 不适用。
+SYSTEM_ASKPASS_HELPERS = (
+    "ssh-askpass", "ksshaskpass", "lxqt-openssh-askpass", "x11-ssh-askpass", "ssh-askpass-fullscreen",
+)
 
 SESSION_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 
@@ -259,6 +266,47 @@ def bounded_int(low: int, high: int) -> Callable[[str], int]:
     return convert
 
 
+def is_windows() -> bool:
+    """单独成函数便于测试替换（直接改 os.name 会让 pathlib 在 Windows 上选错路径类）。"""
+    return os.name == "nt"
+
+
+def _usable_executable(value: str) -> Path | None:
+    """value 是现成的可执行文件时返回其路径（支持 `~`），否则 None。"""
+    path = Path(value).expanduser()
+    return path if path.is_file() and os.access(path, os.X_OK) else None
+
+
+def resolve_askpass_helper(configured: str | None = None) -> tuple[Path | None, str]:
+    """找出 --askpass 要用的口令助手，返回 (路径, 来源)；找不到返回 (None, 原因)。
+
+    查找顺序：--askpass-helper 指定的 → 已有的环境变量 SSH_ASKPASS → askpass_setup.py 安装的
+    → 系统自带的 askpass（仅 macOS / Linux）。前两项是用户点名的程序，不存在或不可执行时直接
+    报错，不悄悄换别的助手（换一个等于把口令交给别的程序）。
+    """
+    for label, value in (("--askpass-helper", configured),
+                         ("环境变量 SSH_ASKPASS", os.environ.get("SSH_ASKPASS"))):
+        if not value:
+            continue
+        path = _usable_executable(value)
+        if path is not None:
+            return path, label
+        found = shutil.which(value)
+        if found is not None:
+            return Path(found), label
+        return None, f"{label} 指向的程序不存在或不可执行：{value}"
+    managed = askpass_helper_path()
+    if _usable_executable(str(managed)) is not None:
+        return managed, "askpass_setup.py 安装的助手"
+    if is_windows():
+        return None, f"未找到口令助手 {managed}"
+    for name in SYSTEM_ASKPASS_HELPERS:
+        found = shutil.which(name)
+        if found is not None:
+            return Path(found), f"系统自带的 {name}"
+    return None, f"未找到口令助手（{managed} 不存在，PATH 上也没有系统自带的 askpass）"
+
+
 def build_ssh_argv(ssh: str, host: str, session: str, *, askpass: bool) -> list[str]:
     options = ([] if askpass else BATCH_MODE) + CONNECTION_OPTIONS
     return [ssh, *options, "-t", host, REMOTE_COMMAND.format(session=session)]
@@ -276,8 +324,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="远端 tmux/screen 会话名，默认 dsh；与被接管的终端并行另开时必须换名"
                              "（tmux new -A / screen -xRR 遇同名会挂进同一个远端会话）")
     parser.add_argument("--askpass", action="store_true",
-                        help="GUI 认证（密码 / 二次验证主机，仅 Windows）：设置 SSH_ASKPASS 与"
+                        help="GUI 认证（密码 / 二次验证主机）：设置 SSH_ASKPASS 与"
                              " SSH_ASKPASS_REQUIRE=force，认证后终端仍归 agent 控制")
+    parser.add_argument("--askpass-helper", metavar="路径", default=None,
+                        help="仅 --askpass：口令助手程序的路径；默认依次找环境变量 SSH_ASKPASS、"
+                             "askpass_setup.py 安装的助手、系统自带的 askpass（macOS / Linux）")
     parser.add_argument("--wait-healthy", action="store_true",
                         help="连接前循环 ssh_run.py check 直到主机可建立新会话；只用于已知会间歇"
                              "阻塞新连接的主机，不能与 --askpass 同用")
@@ -296,8 +347,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     global USE_COLOR
     _stdout_utf8()
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     USE_COLOR = _can_color(sys.stdout)
+
+    # --askpass-helper 点名了助手，必须同时加 --askpass 才会用到。
+    if args.askpass_helper is not None and not args.askpass:
+        parser.error("--askpass-helper 需要同时加 --askpass")
 
     # --wait-healthy 用 check（BatchMode 密钥探测）判断窗口，密码主机永远判定失败。
     if args.askpass and args.wait_healthy:
@@ -318,13 +374,14 @@ def main(argv: list[str] | None = None) -> int:
         status(f"缺少 {SSH_RUN.name}：--wait-healthy 需要 ssh_run.py check", "red")
         return 2
     if args.askpass:
-        helper = askpass_helper_path()
-        if not helper.is_file():
-            status(f"缺少 askpass 助手 {helper}：Windows 上先运行 python \"{HERE / 'askpass_setup.py'}\"；"
-                   "其它平台按 SKILL.md §3.5 人机接力", "red")
+        helper, source = resolve_askpass_helper(args.askpass_helper)
+        if helper is None:
+            status(f"找不到口令助手：{source}。先运行 python \"{HERE / 'askpass_setup.py'}\" 安装，"
+                   "或用 --askpass-helper 指定；无图形环境时按 SKILL.md §3 人机接力", "red")
             return 2
         os.environ["SSH_ASKPASS"] = str(helper)
         os.environ["SSH_ASKPASS_REQUIRE"] = "force"
+        status(f"口令助手：{helper}（{source}）", "cyan")
 
     ssh_argv = build_ssh_argv(ssh, args.host, args.session, askpass=args.askpass)
     delay_cap = max(120, args.retry_seconds)

@@ -1,2 +1,5 @@
 # git 钩子必须保持 LF，否则 Git for Windows 无法执行
 .githooks/* text eol=lf
+
+# POSIX shell 脚本同理：CRLF 会让 macOS / Linux 上的 sh 报错
+*.sh text eol=lf

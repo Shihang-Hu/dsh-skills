@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -54,15 +55,22 @@ class RunResult(NamedTuple):
     checks: list[tuple[str, int]]  # 假 check 逐次收到的 (host, connect_timeout)
 
 
+NO_HELPER = Path(keepalive_ssh.__file__).resolve().parent / "__no_askpass_helper_installed__"
+
+
 def run_main(*args: str, exits=(255,), lifetimes=(0.0,), check_exits=(1,),
-             wait_results=None, which="/usr/bin/ssh", env=None) -> RunResult:
+             wait_results=None, which="/usr/bin/ssh", env=None, helper=None,
+             which_results=None) -> RunResult:
     """进程内跑 main()。
 
     exits / lifetimes：假 ssh 各次的退出码与本次连接存活秒数（用尽后循环取末值），
     用尽后的下一次假 ssh 抛 StopLoop 结束无限循环；
     check_exits：假 ssh_run.py check 逐次退出码（非 0 = 不健康，用尽后取末值）；
     wait_results：假等待逐次返回值（True = 期间收到 Ctrl+C，用尽后取末值）；
-    which：假 shutil.which("ssh") 的结果，None = 本机没有 ssh。
+    which：假 shutil.which("ssh") 的结果，None = 本机没有 ssh；
+    helper：--askpass 时"askpass_setup.py 安装的助手"的假路径（None = 没安装）；
+    which_results：--askpass 找助手时，其它名字的假 which 结果（缺省一律找不到），不查真实
+    PATH，免得测试机上碰巧装了 ssh-askpass 影响断言。
     """
     calls: list[tuple[list[str], dict[str, str]]] = []
     waits: list[float] = []
@@ -91,14 +99,28 @@ def run_main(*args: str, exits=(255,), lifetimes=(0.0,), check_exits=(1,),
         counters["wait"] += 1
         return values[min(index, len(values) - 1)]
 
+    real_which = shutil.which
+
+    def fake_which(name: str, *extra: object, **_options: object) -> str | None:
+        if name == "ssh":
+            return which
+        if which_results is not None:
+            return which_results.get(name)
+        return real_which(name)
+
     out = io.StringIO()
-    with contextlib.redirect_stdout(out), \
-            mock.patch.object(keepalive_ssh, "shutil") as shutil_mock, \
-            mock.patch.object(keepalive_ssh, "run_ssh", side_effect=fake_run_ssh), \
-            mock.patch.object(keepalive_ssh, "run_check", side_effect=fake_run_check), \
-            mock.patch.object(keepalive_ssh, "wait_seconds", side_effect=fake_wait), \
-            mock.patch.dict(os.environ, env or {}):
-        shutil_mock.which.return_value = which
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(contextlib.redirect_stdout(out))
+        shutil_mock = stack.enter_context(mock.patch.object(keepalive_ssh, "shutil"))
+        shutil_mock.which.side_effect = fake_which
+        stack.enter_context(mock.patch.object(keepalive_ssh, "run_ssh", side_effect=fake_run_ssh))
+        stack.enter_context(mock.patch.object(keepalive_ssh, "run_check", side_effect=fake_run_check))
+        stack.enter_context(mock.patch.object(keepalive_ssh, "wait_seconds", side_effect=fake_wait))
+        stack.enter_context(mock.patch.object(
+            keepalive_ssh, "askpass_helper_path",
+            return_value=Path(helper) if helper is not None else NO_HELPER))
+        # SSH_ASKPASS 默认清空：测试机若设了它，会抢在"已安装的助手"之前被选中
+        stack.enter_context(mock.patch.dict(os.environ, {"SSH_ASKPASS": "", **(env or {})}))
         try:
             code: int | None = keepalive_ssh.main(list(args))
         except StopLoop:
@@ -144,6 +166,12 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("不能同用", proc.stdout + proc.stderr)
         self.assertNotIn("连接 example", proc.stdout)
+
+    def test_askpass_helper_requires_askpass(self) -> None:
+        # 点名了助手却没开 --askpass，多半是漏写：在连接前拒绝，而不是默默按密钥主机去连
+        proc = run_script("example", "--askpass-helper", "/opt/askpass")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("需要同时加 --askpass", proc.stderr)
 
     def test_rejects_bad_session_name(self) -> None:
         proc = run_script("example", "--session", "bad name", "--dry-run")
@@ -217,24 +245,25 @@ class WaitHealthyTest(unittest.TestCase):
 
 
 class AskpassTest(unittest.TestCase):
-    """--askpass：设置 SSH_ASKPASS 环境变量；连续认证失败达上限即停，长会话后掉线不计入。"""
+    """--askpass：查找并设置口令助手；连续认证失败达上限即停，长会话后掉线不计入。
+
+    助手查找顺序：--askpass-helper → 环境变量 SSH_ASKPASS → askpass_setup.py 安装的 →
+    系统自带（仅 macOS / Linux）。前两项点名的程序不存在时直接报错，不换别的助手。
+    """
 
     @staticmethod
-    def _helper_env(tmp: str, present: bool = True) -> dict[str, str]:
-        fake_local = Path(tmp) / "localappdata"
-        if present:
-            # 脚本只检查 askpass.exe 是否存在、不会运行它（ssh 已被替换）
-            askpass = fake_local / "dsh" / "ssh-askpass" / "askpass.exe"
-            askpass.parent.mkdir(parents=True)
-            askpass.write_bytes(b"fake")
-        return {"LOCALAPPDATA": str(fake_local)}
+    def _helper(tmp: str, name: str = "askpass-fake") -> Path:
+        """假的口令助手：脚本只检查它是可执行文件，不会运行它（ssh 已被替换）。"""
+        path = Path(tmp) / name
+        path.write_bytes(b"#!/bin/sh\n")
+        path.chmod(0o700)
+        return path
 
     def test_stops_after_max_auth_failures(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = self._helper_env(tmp)
+            helper = self._helper(tmp)
             result = run_main("fakehost", "--askpass", "--max-auth-failures", "2",
-                              "--retry-seconds", "1", exits=(255, 255), env=env)
-            helper = Path(env["LOCALAPPDATA"]) / "dsh" / "ssh-askpass" / "askpass.exe"
+                              "--retry-seconds", "1", exits=(255, 255), helper=helper)
         self.assertEqual(result.code, 255)
         self.assertIn("连续认证失败 2 次", result.text)
         self.assertIn("--askpass", result.text)  # 打印重跑命令
@@ -244,24 +273,90 @@ class AskpassTest(unittest.TestCase):
         self.assertNotIn("BatchMode=yes", argv)
         self.assertEqual(seen_env["SSH_ASKPASS"], str(helper))
         self.assertEqual(seen_env["SSH_ASKPASS_REQUIRE"], "force")
-        self.assertNotIn("SSH_ASKPASS", os.environ)  # 测试环境已还原
 
     def test_long_session_drop_is_not_auth_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = self._helper_env(tmp)
+            helper = self._helper(tmp)
             result = run_main("fakehost", "--askpass", "--max-auth-failures", "2",
-                              exits=(255, 255), lifetimes=(600.0,), env=env)
+                              exits=(255, 255), lifetimes=(600.0,), helper=helper)
         self.assertIsNone(result.code)  # 没有停下，仍在重连
         self.assertNotIn("连续认证失败", result.text)
         self.assertEqual(len(result.ssh_calls), 2)
 
-    def test_missing_helper_stops_before_connecting(self) -> None:
+    def test_managed_helper_is_announced(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            env = self._helper_env(tmp, present=False)
-            result = run_main("fakehost", "--askpass", env=env)
+            helper = self._helper(tmp)
+            result = run_main("fakehost", "--askpass", helper=helper)
+        self.assertIn(f"口令助手：{helper}（askpass_setup.py 安装的助手）", result.text)
+        self.assertEqual(result.ssh_calls[0][1]["SSH_ASKPASS"], str(helper))
+
+    def test_explicit_helper_beats_env_and_managed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chosen, other, managed = (self._helper(tmp, name) for name in ("a", "b", "c"))
+            result = run_main("fakehost", "--askpass", "--askpass-helper", str(chosen),
+                              helper=managed, env={"SSH_ASKPASS": str(other)})
+        self.assertIn(f"口令助手：{chosen}（--askpass-helper）", result.text)
+        self.assertEqual(result.ssh_calls[0][1]["SSH_ASKPASS"], str(chosen))
+
+    def test_env_ssh_askpass_is_used_before_managed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chosen, managed = self._helper(tmp, "a"), self._helper(tmp, "b")
+            result = run_main("fakehost", "--askpass", helper=managed,
+                              env={"SSH_ASKPASS": str(chosen)})
+        self.assertIn(f"口令助手：{chosen}（环境变量 SSH_ASKPASS）", result.text)
+        self.assertEqual(result.ssh_calls[0][1]["SSH_ASKPASS"], str(chosen))
+
+    def test_env_ssh_askpass_may_be_a_bare_name_on_path(self) -> None:
+        result = run_main("fakehost", "--askpass", env={"SSH_ASKPASS": "my-askpass"},
+                          which_results={"my-askpass": "/opt/askpass/my-askpass"})
+        self.assertEqual(Path(result.ssh_calls[0][1]["SSH_ASKPASS"]), Path("/opt/askpass/my-askpass"))
+
+    def test_missing_explicit_helper_stops_with_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "nowhere"
+            result = run_main("fakehost", "--askpass", "--askpass-helper", str(missing),
+                              helper=self._helper(tmp))  # 已安装的助手也不能顶替点名的那个
         self.assertEqual(result.code, 2)
-        self.assertIn("缺少 askpass 助手", result.text)
+        self.assertIn(f"--askpass-helper 指向的程序不存在或不可执行：{missing}", result.text)
         self.assertEqual(result.ssh_calls, [])
+
+    def test_missing_env_helper_stops_with_2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "nowhere"
+            result = run_main("fakehost", "--askpass", helper=self._helper(tmp),
+                              env={"SSH_ASKPASS": str(missing)})
+        self.assertEqual(result.code, 2)
+        self.assertIn(f"环境变量 SSH_ASKPASS 指向的程序不存在或不可执行：{missing}", result.text)
+        self.assertEqual(result.ssh_calls, [])
+
+    def test_missing_managed_helper_stops_before_connecting(self) -> None:
+        result = run_main("fakehost", "--askpass")  # 没安装助手，PATH 上也没有系统自带的
+        self.assertEqual(result.code, 2)
+        self.assertIn("找不到口令助手", result.text)
+        self.assertIn("askpass_setup.py", result.text)
+        self.assertEqual(result.ssh_calls, [])
+
+    def test_environment_is_restored_after_main(self) -> None:
+        before = os.environ.get("SSH_ASKPASS")
+        with tempfile.TemporaryDirectory() as tmp:
+            run_main("fakehost", "--askpass", helper=self._helper(tmp))
+        self.assertEqual(os.environ.get("SSH_ASKPASS"), before)
+
+    def test_system_helper_is_used_off_windows_only(self) -> None:
+        missing = NO_HELPER
+        found = {"ssh-askpass": None, "ksshaskpass": "/usr/bin/ksshaskpass"}
+        with mock.patch.object(keepalive_ssh, "askpass_helper_path", return_value=missing), \
+                mock.patch.object(keepalive_ssh, "shutil") as shutil_mock, \
+                mock.patch.dict(os.environ, {"SSH_ASKPASS": ""}):
+            shutil_mock.which.side_effect = found.get
+            with mock.patch.object(keepalive_ssh, "is_windows", return_value=False):
+                self.assertEqual(keepalive_ssh.resolve_askpass_helper(),
+                                 (Path("/usr/bin/ksshaskpass"), "系统自带的 ksshaskpass"))
+            shutil_mock.which.reset_mock()
+            with mock.patch.object(keepalive_ssh, "is_windows", return_value=True):
+                self.assertEqual(keepalive_ssh.resolve_askpass_helper(),
+                                 (None, f"未找到口令助手 {missing}"))
+            shutil_mock.which.assert_not_called()  # Windows 不找系统自带的 askpass
 
 
 class CheckStatusParsingTest(unittest.TestCase):
