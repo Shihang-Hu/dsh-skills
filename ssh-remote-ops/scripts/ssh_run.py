@@ -317,6 +317,10 @@ def cmd_check(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"[ssh] 无法启动 ssh（PATH 中未找到 OpenSSH 客户端）：{exc}", file=sys.stderr)
         return 2
+    except (OverflowError, ValueError) as exc:
+        # 极端 --connect-timeout 会超出平台时间表示范围；与 cmd_run 一致按本地错误处理
+        print(f"[ssh] 本地执行参数无效: {exc}", file=sys.stderr)
+        return 2
     out_text, err_text = _decode(result.stdout), _decode(result.stderr)
     status = classify(result.exit_code, out_text, err_text)
     lines = [line.strip() for line in out_text.splitlines() if line.strip()]

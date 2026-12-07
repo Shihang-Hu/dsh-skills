@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """侧边栏常驻 SSH 会话：主通道，断线自动重连（失败退避）；可选等健康窗口 / GUI 认证。
 
-在 DSH 侧边栏终端里运行本脚本，保持一条长连 `ssh -t`：远端依次尝试
-tmux → screen → 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作），
+在 DSH 侧边栏终端里运行本脚本，保持一条长连 `ssh -t`：远端按安装情况选
+tmux / screen / 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作），
 本地连接断开后自动重连，直到用户 Ctrl+C 或关闭终端。
 
 这是该主机远端命令的主通道（SKILL.md §2，始终优先）：命令都发进这个会话，包括单条
@@ -36,7 +36,7 @@ Ctrl+C（SIGINT）会同时送到 ssh 和本脚本：已连接时 ssh 只把它�
   python keepalive_ssh.py <别名> --dry-run          # 只打印 ssh 命令，不连接
 
 退出码: 0 仅 --dry-run 正常结束；2 = 本地错误（参数非法 / 冲突、ssh 未找到、--askpass 找不到
-口令助手）；130 = 用户 Ctrl+C 停止；255 = --askpass 连续认证失败达 --max-auth-failures。
+口令助手）；130 = 用户 Ctrl+C 停止；255 = --askpass 连续快速失败达 --max-auth-failures。
 """
 from __future__ import annotations
 
@@ -59,7 +59,8 @@ SSH_RUN = HERE / "ssh_run.py"
 
 # 远端启动命令：tmux → screen → 普通登录 shell。
 # 用 sh -lc 再 exec，避免登录 shell 的 .bashrc/.bash_profile 干扰启动；
-# 只有"命令不存在/启动失败"才回退下一层，正常退出（detach/退出）交给本脚本重连。
+# 按安装情况选层：tmux 未装才看 screen，都没有则普通 shell；启动失败直接落普通 shell。
+# 正常退出（detach/退出）交给本脚本重连。
 REMOTE_COMMAND = (
     "sh -lc 'if command -v tmux >/dev/null 2>&1; then tmux new -A -s {session} 2>/dev/null "
     "|| exec bash -l; elif command -v screen >/dev/null 2>&1; then screen -xRR {session} "
@@ -336,11 +337,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check-timeout", type=bounded_int(1, 300), default=8,
                         help="--wait-healthy 时 check 的连接超时秒数，默认 8（check 本地总超时 = 该值 + 20 s）")
     parser.add_argument("--retry-seconds", type=bounded_int(1, 3600), default=10,
-                        help="断开 / 失败后的基础重试间隔秒数，连续失败按 2 倍指数退避（上限 120 s），"
+                        help="断开 / 失败后的基础重试间隔秒数，连续失败按 2 倍指数退避（上限 max(120, 本值)），"
                              "默认 10；--wait-healthy 的探测间隔也从此值起退避")
     parser.add_argument("--max-auth-failures", type=bounded_int(0, 100), default=3,
-                        help="仅 --askpass：连续认证失败达此次数后停止脚本（退出码 255）并打印重跑命令，"
-                             "默认 3，0 = 不限。认证失败 = ssh 以 255 退出且本次连接存活不足 5 分钟")
+                        help="仅 --askpass：连续快速失败达此次数后停止脚本（退出码 255）并打印重跑命令，"
+                             "默认 3，0 = 不限。快速失败 = ssh 以 255 退出且本次连接存活不足 5 分钟")
     return parser
 
 
@@ -415,7 +416,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 auth_failures = 0
             if args.max_auth_failures > 0 and auth_failures >= args.max_auth_failures:
-                status(f"连续认证失败 {auth_failures} 次（弹窗被取消 / 密码或验证码错误 / 登录宽限期超时）："
+                status(f"连续快速失败 {auth_failures} 次（5 分钟内 ssh 以 255 退出，不区分具体原因）："
                        "停止重连，避免触发账号锁定", "red")
                 status(f'用户在场时在同一终端重跑："{sys.executable}" "{Path(__file__).resolve()}" '
                        f"{args.host} --askpass", "yellow")

@@ -245,7 +245,7 @@ class WaitHealthyTest(unittest.TestCase):
 
 
 class AskpassTest(unittest.TestCase):
-    """--askpass：查找并设置口令助手；连续认证失败达上限即停，长会话后掉线不计入。
+    """--askpass：查找并设置口令助手；连续快速失败达上限即停，长会话后掉线不计入。
 
     助手查找顺序：--askpass-helper → 环境变量 SSH_ASKPASS → askpass_setup.py 安装的 →
     系统自带（仅 macOS / Linux）。前两项点名的程序不存在时直接报错，不换别的助手。
@@ -265,7 +265,7 @@ class AskpassTest(unittest.TestCase):
             result = run_main("fakehost", "--askpass", "--max-auth-failures", "2",
                               "--retry-seconds", "1", exits=(255, 255), helper=helper)
         self.assertEqual(result.code, 255)
-        self.assertIn("连续认证失败 2 次", result.text)
+        self.assertIn("连续快速失败 2 次", result.text)
         self.assertIn("--askpass", result.text)  # 打印重跑命令
         self.assertNotIn("第 3 次", result.text)
         self.assertEqual(len(result.ssh_calls), 2)
@@ -280,7 +280,7 @@ class AskpassTest(unittest.TestCase):
             result = run_main("fakehost", "--askpass", "--max-auth-failures", "2",
                               exits=(255, 255), lifetimes=(600.0,), helper=helper)
         self.assertIsNone(result.code)  # 没有停下，仍在重连
-        self.assertNotIn("连续认证失败", result.text)
+        self.assertNotIn("连续快速失败", result.text)
         self.assertEqual(len(result.ssh_calls), 2)
 
     def test_managed_helper_is_announced(self) -> None:

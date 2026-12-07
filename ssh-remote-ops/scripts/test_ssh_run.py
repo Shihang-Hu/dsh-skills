@@ -379,6 +379,15 @@ class CheckCommandTest(unittest.TestCase):
         self.assertIn("无法启动 ssh", err)
         self.assertEqual(out, "")
 
+    def test_overflow_connect_timeout_returns_2(self) -> None:
+        # --connect-timeout 极大时本地超时超出平台时间表示范围，应按本地错误返回 2，不抛 traceback
+        with mock.patch.object(ssh_run, "execute",
+                               side_effect=OverflowError("timestamp out of range")):
+            code, out, err = run_capture(["check", "box01"])
+        self.assertEqual(code, 2)
+        self.assertIn("参数无效", err)
+        self.assertEqual(out, "")
+
     def test_timeout_without_stderr_points_to_fault_window(self) -> None:
         # 会话建立阻塞的故障窗口：本地超时且 ssh 无 stderr，应指向 SKILL.md §2.3
         result = ssh_run.ExecutionResult(b"", b"", 124, 20.0, timed_out=True)
