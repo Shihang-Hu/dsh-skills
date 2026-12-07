@@ -31,7 +31,11 @@ DSH 依据（按本机 0.2.2-rc.5 源码核对，0.2.x 通用）:
   8. scripts/ 下的 .py 应在 SKILL.md 里被提到，或被同目录其他脚本 import（否则疑似死脚本；
      test_*.py 是单测，豁免）；
   9. README.md 的技能表须覆盖全部技能，且不链接不存在的技能；
- 10. 被检查的文本文件（SKILL.md、scripts/*.py）必须是合法 UTF-8 且不带 BOM
+ 10. 文档-脚本契约：正文 §N 引用须有对应 ##/### 编号章节（§0.N 指 §0 第 N 条，仓库约定）；
+     每个脚本的 --选项须在 SKILL.md 出现（argparse.SUPPRESS 隐藏的除外）；代码块里针对
+     某脚本的命令行不得使用该脚本未定义的 --选项（`--` 之后的内容不检查）；references/
+     下被引用的文件必须存在，存在的文件必须被引用（防止死资源）；
+ 11. 被检查的文本文件（SKILL.md、scripts/*.py）必须是合法 UTF-8 且不带 BOM
      （SKILL.md 带 BOM 会让 DSH 无法解析 frontmatter）。
   .md 文件按 LF/CRLF 均可解析（与 DSH 一致）。
   --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装），
@@ -64,6 +68,13 @@ README_LINK = re.compile(r"\]\((?:\./)?([\w.-]+)/SKILL\.md\)")
 TEST_FILE = re.compile(r"^test_.*\.py$")
 ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 VERSION = re.compile(r"^\d+(?:\.\d+)*$")
+# 文档-脚本契约：§章节引用、CLI 选项、references/ 资源
+SECTION_REF = re.compile(r"§\s*(\d+(?:\.\d+)?)")
+HEADING_NUM = re.compile(r"^#{2,3}\s+(\d+(?:\.\d+)?)", re.M)
+FLAG = re.compile(r"(?<![\w-])(--[a-z][\w-]*)")
+VAR_ASSIGN = re.compile(r'^\s*(?:\$(\w+)|(\w+))\s*=\s*"([^"]*?([\w./-]+\.py))"', re.M)
+REFERENCE_REF = re.compile(r"(?<![\w/])references[/\\]([\w./-]+)")
+FENCE = re.compile(r"```.*?```", re.S)
 
 
 def normalize_newlines(text: str) -> str:
@@ -156,6 +167,133 @@ def metadata_issues(fields: dict[str, str], nested: dict[str, str]) -> list[str]
     return issues
 
 
+def argparse_options(source: str) -> tuple[set[str], set[str]]:
+    """从脚本源码取 argparse 的 --选项，以及 help=argparse.SUPPRESS 隐藏的选项。"""
+    options: set[str] = set()
+    suppressed: set[str] = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return options, suppressed
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "add_argument"):
+            continue
+        names = {a.value for a in node.args
+                 if isinstance(a, ast.Constant) and isinstance(a.value, str)
+                 and a.value.startswith("--")}
+        options |= names
+        for kw in node.keywords:
+            if (kw.arg == "help" and isinstance(kw.value, ast.Attribute)
+                    and kw.value.attr == "SUPPRESS"):
+                suppressed |= names
+    return options, suppressed
+
+
+def fenced_blocks(text: str) -> list[str]:
+    """取 ``` 围栏内的代码块（去掉首行语言标记）。"""
+    blocks = []
+    inside, buf = False, []
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            if inside:
+                blocks.append("\n".join(buf))
+                inside, buf = False, []
+            else:
+                inside = True
+            continue
+        if inside:
+            buf.append(line)
+    return blocks
+
+
+def joined_commands(block: str) -> list[str]:
+    """把 PowerShell 反引号 / POSIX 反斜杠续行拼成一条命令。"""
+    commands: list[str] = []
+    buf = ""
+    for line in block.splitlines():
+        stripped = line.rstrip()
+        continued = stripped.endswith(("`", "\\"))
+        buf += " " + (stripped[:-1] if continued else stripped)
+        if not continued:
+            commands.append(buf.strip())
+            buf = ""
+    if buf:
+        commands.append(buf.strip())
+    return commands
+
+
+def doc_contract_issues(skill_dir: Path, body: str, sources: dict[Path, str]) -> list[str]:
+    """SKILL.md 与 scripts 的契约：§章节引用、CLI 选项、references/ 资源。
+
+    这些是「文档说了、实现没有」或反向漂移的常见来源，单测只能覆盖一部分，
+    因此在结构自检里统一校验。只认可机械核对的写法，避免误报。
+    """
+    issues: list[str] = []
+    ref_files = (sorted((skill_dir / "references").rglob("*.md"))
+                 if (skill_dir / "references").is_dir() else [])
+    extra = "\n\n".join(path.read_text(encoding="utf-8", errors="replace")
+                        for path in ref_files)
+    doc_all = body + "\n\n" + extra
+    plain = FENCE.sub("", doc_all)  # 章节/§引用只看正文，不看示例代码
+
+    # 1. § 章节引用必须指向存在的 ##/### 编号章节（§0.N 指 §0 的第 N 条，仓库约定）
+    section_ids = set(HEADING_NUM.findall(plain))
+    for ref in sorted(set(SECTION_REF.findall(plain))):
+        if ref in section_ids:
+            continue
+        if ref.startswith("0.") and "0" in section_ids:
+            continue
+        issues.append(f"正文 §{ref} 引用不存在的章节（现有: {', '.join(sorted(section_ids)) or '无'}）")
+
+    # 2. 脚本选项必须在 SKILL.md 里说明（argparse.SUPPRESS 的隐藏选项除外）
+    options_by_script = {}
+    for script, source in sources.items():
+        if TEST_FILE.match(script.name):
+            continue
+        options_by_script[script.name] = argparse_options(source)
+    documented = set(FLAG.findall(doc_all))
+    for name, (options, suppressed) in sorted(options_by_script.items()):
+        missing = sorted(options - documented - suppressed)
+        if missing:
+            issues.append(f"scripts/{name} 的选项未在 SKILL.md 说明: {', '.join(missing)}")
+
+    # 3. 代码块里针对某个脚本的命令行，其 --选项必须属于该脚本
+    var_scripts: dict[str, str] = {}
+    for match in VAR_ASSIGN.finditer(body):
+        var = "$" + (match.group(1) or match.group(2))
+        var_scripts[var] = Path(match.group(4)).name
+    for block in fenced_blocks(doc_all):
+        for command in joined_commands(block):
+            local = command.split(" -- ", 1)[0]  # `--` 之后是远端/被调命令，不属于脚本
+            for name, (options, suppressed) in options_by_script.items():
+                needles = [name] + [var for var, target in var_scripts.items()
+                                    if target == name]
+                if not any(needle in local for needle in needles):
+                    continue
+                unknown = sorted(set(FLAG.findall(local)) - options - suppressed)
+                if unknown:
+                    issues.append(
+                        f"命令示例里 scripts/{name} 未定义的选项: {', '.join(unknown)}"
+                        f"（该行: {local.strip()[:100]}）")
+                break
+
+    # 4. references/ 资源：被引用的必须存在，存在的必须被引用
+    ref_dir = skill_dir / "references"
+    referenced = sorted(set(REFERENCE_REF.findall(body)))
+    for rel in referenced:
+        if not (ref_dir / rel).is_file():
+            issues.append(f"SKILL.md 引用了不存在的 references/{rel}")
+    if ref_dir.is_dir():
+        for path in sorted(ref_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(ref_dir).as_posix()
+            if rel not in referenced:
+                issues.append(f"references/{rel} 未被 SKILL.md 引用（疑似死资源）")
+    return issues
+
+
 def check_skill(skill_dir: Path) -> list[str]:
     issues: list[str] = []
     skill_md = skill_dir / "SKILL.md"
@@ -229,6 +367,7 @@ def check_skill(skill_dir: Path) -> list[str]:
         if stem in imported or re.search(rf"\b{re.escape(stem)}\b", text):
             continue
         issues.append(f"scripts/{script.name} 既未被 SKILL.md 提到也未被其他脚本 import（疑似死脚本）")
+    issues.extend(doc_contract_issues(skill_dir, body, sources))
     return issues
 
 

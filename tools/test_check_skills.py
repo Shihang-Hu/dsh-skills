@@ -25,7 +25,9 @@ def frontmatter(name: str = "demo", description: str = "演示技能",
     return f"---\nname: {name}\ndescription: {description}\n{extra}{metadata}---\n"
 
 
-class CheckSkillsTest(unittest.TestCase):
+class _SkillRepoFixture:
+    """临时技能仓库 fixture：CheckSkillsTest 与 DocContractTest 共用。"""
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory(prefix="dsh-check-")
         self.addCleanup(self._tmp.cleanup)
@@ -51,6 +53,10 @@ class CheckSkillsTest(unittest.TestCase):
 
     def body(self, tail: str = "") -> str:
         return frontmatter() + "# demo\n\n运行 `scripts/run.py`。\n" + tail
+
+
+class CheckSkillsTest(_SkillRepoFixture, unittest.TestCase):
+    """结构、frontmatter、脚本与 README 校验。"""
 
     # ---- 通过路径 ----
     def test_valid_repo_passes(self):
@@ -230,7 +236,7 @@ class CheckSkillsTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("UTF-8", out)
 
-    # ---- README ----
+# ---- README ----
     def test_readme_missing_skill_fails(self):
         (self.root / "README.md").write_text("| 技能 |\n|---|\n", encoding="utf-8")
         code, out = self.run_main()
@@ -260,6 +266,96 @@ class CheckSkillsTest(unittest.TestCase):
         ok, detail = check_skills.run_tests(self.skill)
         self.assertFalse(ok)
         self.assertIn("未收集到", detail)
+
+
+class DocContractTest(_SkillRepoFixture, unittest.TestCase):
+    """文档-脚本契约：§ 章节引用、CLI 选项与 references/ 资源。"""
+
+    def _write_run(self, source: str) -> None:
+        (self.skill / "scripts" / "run.py").write_text(source, encoding="utf-8")
+
+    def test_valid_section_reference_passes(self):
+        self.write_skill(frontmatter()
+                         + "## 1 流程\n\n见 §1，运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_bad_section_reference_fails(self):
+        self.write_skill(frontmatter()
+                         + "## 1 流程\n\n见 §3，运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("§3", out)
+
+    def test_item_reference_under_section_zero_is_allowed(self):
+        self.write_skill(frontmatter()
+                         + "## 0 硬约束\n\n1. 先看 §0.1，运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_undocumented_script_option_fails(self):
+        self._write_run("import argparse\n\np = argparse.ArgumentParser()\n"
+                        "p.add_argument('--tail', type=int)\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("--tail", out)
+
+    def test_suppressed_option_need_not_be_documented(self):
+        self._write_run("import argparse\n\np = argparse.ArgumentParser()\n"
+                        "p.add_argument('--tail', type=int)\n"
+                        "p.add_argument('--legacy', help=argparse.SUPPRESS)\n")
+        self.write_skill(frontmatter() + "# demo\n\n运行 `scripts/run.py`，用 `--tail`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_command_with_unknown_script_option_fails(self):
+        self.write_skill(frontmatter()
+                         + "# demo\n\n```sh\npython scripts/run.py --ghost\n```\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("--ghost", out)
+
+    def test_remote_args_after_double_dash_are_ignored(self):
+        self._write_run("import argparse\n\np = argparse.ArgumentParser()\n"
+                        "p.add_argument('--tail', type=int)\np.add_argument('remote', nargs='*')\n")
+        self.write_skill(frontmatter()
+                         + "# demo\n\n运行 `scripts/run.py`，`--tail` 控行数。\n\n"
+                         "```sh\npython scripts/run.py --tail 5 -- ls --color\n```\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_variable_mapped_script_command_is_checked(self):
+        self.write_skill(frontmatter()
+                         + "# demo\n\n```powershell\n$r = \"scripts/run.py\"\npython $r --ghost\n```\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("--ghost", out)
+
+    def test_missing_referenced_resource_fails(self):
+        self.write_skill(frontmatter()
+                         + "# demo\n\n运行 `scripts/run.py`；细节见 `references/notes.md`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("references/notes.md", out)
+
+    def test_option_documented_in_references_passes(self):
+        # 详细说明拆分到 references/ 后，脚本文档契约仍应认账
+        (self.skill / "references").mkdir()
+        (self.skill / "references" / "notes.md").write_text("用 `--tail` 控行数。\n",
+                                                            encoding="utf-8")
+        self._write_run("import argparse\n\np = argparse.ArgumentParser()\n"
+                        "p.add_argument('--tail', type=int)\n")
+        self.write_skill(frontmatter()
+                         + "# demo\n\n运行 `scripts/run.py`；细节见 `references/notes.md`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+
+    def test_unused_reference_resource_fails(self):
+        (self.skill / "references").mkdir()
+        (self.skill / "references" / "orphan.md").write_text("x\n", encoding="utf-8")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("死资源", out)
 
 
 if __name__ == "__main__":

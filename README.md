@@ -64,6 +64,7 @@ python -m unittest discover -s tools -p "test_*.py"   # 自检脚本自身的单
 - 文本：`description` ≤500 字符；文本文件为无 BOM 的合法 UTF-8（`SKILL.md` 带 BOM 会让 DSH 解析不了 frontmatter）；CRLF 与 LF 均可。
 - YAML 子集：只允许顶层单行标量 + `metadata` 下两空格缩进的一级映射；块标量（`|`/`>`）等自检无法核对的写法直接报错，避免「DSH 能解析、自检却漏检」。
 - 脚本：`scripts/*.py` 语法可解析且不越出 README 声明的最低版本 Python 3.9；`SKILL.md` 引用的 `scripts/<文件>`（任意扩展名）必须存在；无既未提及也未被 import 的死脚本（`test_*.py` 豁免）。
+- 契约：`SKILL.md` 的 `§N` 引用须有对应编号章节（`§0.N` 指 §0 第 N 条）；各脚本的 `--选项` 须在 `SKILL.md` 或其 `references/` 里说明（`argparse.SUPPRESS` 隐藏的除外）；代码块里针对某脚本的命令不得使用它未定义的选项；`references/` 资源须被 `SKILL.md` 引用且存在。
 - README：技能表覆盖全部技能、不链接不存在的目录。
 - `--tests`：每个技能至少收集到 1 个测试且全部通过（防止测试写坏后静默通过）。
 
