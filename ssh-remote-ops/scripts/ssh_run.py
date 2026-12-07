@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """ssh-remote-ops 执行器：主机清单、认证探测、非交互远端执行。
 
-主通道是侧边栏常驻会话（keepalive_ssh.ps1，见 SKILL.md §2）；本脚本的 run 每次
-新建连接，只在无会话/需独立新连接/自动化时作为例外通道使用（SKILL.md §4）。
+主通道是侧边栏常驻会话（keepalive_ssh.ps1，见 SKILL.md §2，始终优先）；本脚本的 run 每次
+新建连接，只在终端走不通或本就需要独立连接 / 自动化时作为备用通道使用（SKILL.md §4）。
 密码/二次验证主机按 SKILL.md 的 Track B 走常驻会话（GUI askpass）。
 仅用标准库，Windows 自带 OpenSSH 客户端（ssh.exe）即可运行。
 
@@ -68,7 +68,7 @@ FAILURE_HINTS = [
 ]
 
 STATUS_TEXT = {
-    "key_ok": "密钥认证可用 → 开/复用侧边栏常驻会话（所有命令走会话；run 仅例外，见 SKILL.md §4）",
+    "key_ok": "密钥认证可用 → 开/复用侧边栏常驻会话（终端始终优先，被占用可重开；run 为备用，见 SKILL.md §4）",
     "needs_interactive": "主机会拒绝密钥，需要密码/二次验证 → Track B：常驻会话 + -Askpass（SKILL.md §3）",
     "publickey_rejected": "密钥被拒且未开放密码/键盘交互：确认公钥已加入该主机 authorized_keys",
     "missing_identity": "配置里的私钥不存在：让用户修复 ~/.ssh/config 或密钥文件后重试",
@@ -449,7 +449,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 6")
 
     run = sub.add_parser(
-        "run", help="在远端执行一条命令（新建连接，不能复用常驻会话；仅例外通道）")
+        "run", help="在远端执行一条命令（新建连接，不能复用常驻会话；备用通道，终端走不通才用）")
     run.add_argument("host")
     run.add_argument("--log", default=None, help="把完整 stdout/stderr 写到该路径")
     run.add_argument("--timeout", type=positive_float, default=None,

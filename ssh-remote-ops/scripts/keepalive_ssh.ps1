@@ -7,8 +7,9 @@
   tmux → screen → 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作），
   本地连接断开后自动重连，直到用户 Ctrl+C 或关闭终端。
 
-  这是该主机**所有远端命令的主通道**（SKILL.md §2）：任何命令都发进这个会话，
-  不要为单条命令另开 `ssh_run.py run` / `scp` 等新连接（例外见 SKILL.md §4）。
+  这是该主机远端命令的主通道（SKILL.md §2，始终优先）：命令都发进这个会话，包括单条
+  命令；会话被用户接管时另开一个（换 -Session 名，SKILL.md §2.4），终端确实走不通才走
+  `ssh_run.py run`（SKILL.md §4）。
   连续连接失败时按指数退避（默认 10s 起，上限 120s，避免反复重试打爆服务器）。
 
   两种认证分支：
@@ -27,7 +28,8 @@
   ~/.ssh/config 中的别名或主机名；不能以 "-" 开头。
 
 .PARAMETER Session
-  远端 tmux/screen 会话名，默认 dsh。
+  远端 tmux/screen 会话名，默认 dsh。与被用户接管的终端并行另开会话时必须换名：
+  tmux new -A / screen -xRR 遇同名会挂进同一个远端会话，两边输入互相穿插。
 
 .PARAMETER Askpass
   GUI 认证（密码/二次验证主机）。脚本会设置 SSH_ASKPASS/SSH_ASKPASS_REQUIRE，

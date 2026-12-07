@@ -9,7 +9,7 @@
 | 技能 | 说明 |
 |---|---|
 | [paper-translation](paper-translation/SKILL.md) | 把论文、书籍章节等文档（多为 PDF）翻译为中文 Markdown：文本抽取、页码映射、公式/图注复原、图件裁取、译注规范与独立校验。 |
-| [ssh-remote-ops](ssh-remote-ops/SKILL.md) | 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证，后者用 GUI 口令助手在独立窗口认证）、侧边栏常驻会话（所有命令复用一条连接、断线自动重连）、非交互安全执行、tmux 长任务、文件传输、端口转发与故障排查。 |
+| [ssh-remote-ops](ssh-remote-ops/SKILL.md) | 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证，后者用 GUI 口令助手在独立窗口认证）、侧边栏常驻会话（命令都走会话、被占用可重开、断线自动重连）、非交互安全执行、tmux 长任务、文件传输、端口转发与故障排查。 |
 | [zotero-meta-calibrate](zotero-meta-calibrate/SKILL.md) | 校准 Zotero 文献元数据：导出结构化快照 → 联网/PDF 取证与提案 → 版本锁写回，并做 citekey 保护与 Better BibTeX 渲染校验。 |
 
 ## 使用
