@@ -9,7 +9,7 @@
 | 技能 | 说明 |
 |---|---|
 | [paper-translation](paper-translation/SKILL.md) | 把论文、书籍章节等文档（多为 PDF）翻译为中文 Markdown：文本抽取、页码映射、公式/图注复原、图件裁取、译注规范与独立校验。 |
-| [ssh-remote-ops](ssh-remote-ops/SKILL.md) | 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证，后者用 GUI 口令助手在独立窗口认证）、非交互安全执行、终端与连接尽量复用、tmux 长任务、文件传输、端口转发与故障排查。 |
+| [ssh-remote-ops](ssh-remote-ops/SKILL.md) | 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证，后者用 GUI 口令助手在独立窗口认证）、侧边栏常驻会话（所有命令复用一条连接、断线自动重连）、非交互安全执行、tmux 长任务、文件传输、端口转发与故障排查。 |
 | [zotero-meta-calibrate](zotero-meta-calibrate/SKILL.md) | 校准 Zotero 文献元数据：导出结构化快照 → 联网/PDF 取证与提案 → 版本锁写回，并做 citekey 保护与 Better BibTeX 渲染校验。 |
 
 ## 使用
@@ -99,7 +99,7 @@ python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
 - Python 3.9+（语法下限由自检门禁）；CI 在 3.12/3.14 上跑全部单测
 - `paper-translation`：可选 `pdftotext`/`pdftoppm`（poppler 或 MiKTeX）与 LaTeX 环境；裁图脚本需 Pillow，`crop_book_figures.py` 另需 numpy
 - `zotero-meta-calibrate`：Zotero（本机 10.0.8 验证；需开启本地 API 与写入授权）；用 BBT 校验时需安装 Better BibTeX
-- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`/`sftp`）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
+- `ssh-remote-ops`：本机 OpenSSH 客户端（`ssh`/`scp`/`sftp`）与 PowerShell 7（`pwsh`，侧边栏常驻会话脚本 `scripts/keepalive_ssh.ps1` 需用它调用）；密码+二次验证主机可先跑 `scripts/askpass_setup.py` 生成 GUI 口令助手（Windows 自带 .NET Framework csc，无需装 SDK）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
 
 ## 许可
 

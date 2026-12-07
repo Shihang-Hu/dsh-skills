@@ -378,15 +378,45 @@ class CheckCommandTest(unittest.TestCase):
         self.assertIn("无法启动 ssh", err)
         self.assertEqual(out, "")
 
+    def test_timeout_without_stderr_points_to_fault_window(self) -> None:
+        # Linux_new 的会话建立阻塞：本地超时且 ssh 无 stderr，应指向 SKILL.md §2.3
+        result = ssh_run.ExecutionResult(b"", b"", 124, 20.0, timed_out=True)
+        with mock.patch.object(ssh_run, "execute", return_value=result):
+            code, out, _ = run_capture(["check", "box01"])
+        self.assertEqual(code, 1)
+        self.assertIn('"status": "timeout"', out)
+        self.assertIn("会话建立阻塞", out)
+
+    def test_timeout_with_stderr_does_not_claim_fault_window(self) -> None:
+        result = ssh_run.ExecutionResult(
+            b"", b"ssh: connect to host box01 port 22: Connection timed out\n",
+            124, 20.0, timed_out=True)
+        with mock.patch.object(ssh_run, "execute", return_value=result):
+            code, out, _ = run_capture(["check", "box01"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("会话建立阻塞", out)
+
 
 class RunArgumentTest(unittest.TestCase):
-    def test_missing_stdin_file_reports_error(self) -> None:
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = ssh_run.main(["run", "host", "--stdin-file", "definitely-missing.csv",
-                                 "--", "cat"])
+    def test_missing_stdin_file_reports_error_without_connecting(self) -> None:
+        # 缺文件应在启动 ssh 之前就报本地错误，消息明确指向 --stdin-file
+        with mock.patch.object(ssh_run, "execute",
+                               side_effect=AssertionError("不应执行 ssh")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = ssh_run.main(["run", "host", "--stdin-file", "definitely-missing.csv",
+                                     "--", "cat"])
         self.assertEqual(code, 2)
         self.assertIn("--stdin-file", err.getvalue())
+
+    def test_missing_ssh_executable_reports_executor_error(self) -> None:
+        with mock.patch.object(ssh_run, "execute",
+                               side_effect=FileNotFoundError("ssh not found")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = ssh_run.main(["run", "host", "--", "true"])
+        self.assertEqual(code, 2)
+        self.assertIn("执行 ssh 失败", err.getvalue())
 
     def test_tail_must_be_positive(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

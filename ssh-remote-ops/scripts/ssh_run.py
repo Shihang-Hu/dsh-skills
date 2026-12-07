@@ -2,7 +2,9 @@
 # -*- coding: utf-8 -*-
 """ssh-remote-ops 执行器：主机清单、认证探测、非交互远端执行。
 
-只面向密钥认证主机；密码/二次验证主机请按 SKILL.md 的 Track B 走可见终端。
+主通道是侧边栏常驻会话（keepalive_ssh.ps1，见 SKILL.md §2）；本脚本的 run 每次
+新建连接，只在无会话/需独立新连接/自动化时作为例外通道使用（SKILL.md §4）。
+密码/二次验证主机按 SKILL.md 的 Track B 走常驻会话（GUI askpass）。
 仅用标准库，Windows 自带 OpenSSH 客户端（ssh.exe）即可运行。
 
 用法:
@@ -37,11 +39,9 @@ from typing import NamedTuple
 
 SSH = shutil.which("ssh") or "ssh"
 
-# 固定参数：非交互、连接超时可覆盖、首连自动接受新主机密钥（已知主机密钥不匹配仍会失败）、
-# 保活探测。不要在这里加 ControlMaster：Windows OpenSSH 不支持连接复用。
-BASE_OPTIONS = [
-    "-o", "BatchMode=yes",
-    "-o", "StrictHostKeyChecking=accept-new",
+# 连接级保活参数。不要在这里加 ControlMaster：Windows OpenSSH 不支持连接复用，
+# 会话复用只能靠侧边栏常驻会话（SKILL.md §2）。
+CONNECTION_OPTIONS = [
     "-o", "ServerAliveInterval=15",
     "-o", "ServerAliveCountMax=4",
 ]
@@ -68,8 +68,8 @@ FAILURE_HINTS = [
 ]
 
 STATUS_TEXT = {
-    "key_ok": "密钥认证可用 → 走 Track A（ssh_run.py run）",
-    "needs_interactive": "主机会拒绝密钥，需要密码/二次验证 → 走 Track B（单终端人工认证）",
+    "key_ok": "密钥认证可用 → 开/复用侧边栏常驻会话（所有命令走会话；run 仅例外，见 SKILL.md §4）",
+    "needs_interactive": "主机会拒绝密钥，需要密码/二次验证 → Track B：常驻会话 + -Askpass（SKILL.md §3）",
     "publickey_rejected": "密钥被拒且未开放密码/键盘交互：确认公钥已加入该主机 authorized_keys",
     "missing_identity": "配置里的私钥不存在：让用户修复 ~/.ssh/config 或密钥文件后重试",
     "hostkey": "主机密钥不匹配：停止，向用户报告（可能重装系统或中间人）",
@@ -160,8 +160,9 @@ def build_ssh_argv(host: str, remote: str | list[str], *,
     return [
         SSH,
         "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
         "-o", f"ConnectTimeout={connect_timeout}",
-        *BASE_OPTIONS[2:],
+        *CONNECTION_OPTIONS,
         "-tt" if tty else "-T",
         host,
         command,
@@ -333,6 +334,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     print(f"结论: {STATUS_TEXT.get(status, status)}")
     if result.exit_code == 255:
         print(f"[ssh] 提示: {failure_hint(err_text)}")
+    if status == "timeout" and not err_text.strip():
+        print("[ssh] 提示: 本地超时且 ssh 无错误输出：更像服务端 sshd 会话建立阻塞"
+              "（SKILL.md §2.3），不是网络问题；不要重复重试，改用已建立的常驻会话等健康窗口")
     return 0 if status == "key_ok" else 1
 
 
@@ -351,15 +355,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(_display(argv))
         return 0
+    if args.stdin_file and not Path(args.stdin_file).is_file():
+        print(f"[ssh] 无法读取 --stdin-file: 文件不存在或不可读 {args.stdin_file}",
+              file=sys.stderr)
+        return 2
     try:
         result = execute(argv, timeout=args.timeout,
                          stdin_file=args.stdin_file,
                          inherit_stdin=args.stdin)
     except OSError as exc:
-        if args.stdin_file:
-            print(f"[ssh] 无法读取 --stdin-file {args.stdin_file}: {exc}", file=sys.stderr)
-        else:
-            print(f"[ssh] 执行 ssh 失败: {exc}", file=sys.stderr)
+        print(f"[ssh] 执行 ssh 失败: {exc}", file=sys.stderr)
         return 2
     except (OverflowError, ValueError) as exc:
         # 极端 --timeout 值（如 1e300）会超出平台时间表示范围
@@ -443,7 +448,8 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--connect-timeout", type=non_negative_int, default=6,
                        help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 6")
 
-    run = sub.add_parser("run", help="在远端正执行一条命令行")
+    run = sub.add_parser(
+        "run", help="在远端执行一条命令（新建连接，不能复用常驻会话；仅例外通道）")
     run.add_argument("host")
     run.add_argument("--log", default=None, help="把完整 stdout/stderr 写到该路径")
     run.add_argument("--timeout", type=positive_float, default=None,
