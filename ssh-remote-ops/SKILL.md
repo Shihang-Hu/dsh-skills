@@ -2,7 +2,7 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、侧边栏常驻会话（命令都走会话、被占用可重开、断线自动重连）、非交互安全执行与输出治理、tmux/screen 长任务保活、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "2.7"
+  version: "2.8"
   updated: "2026-12-08"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
@@ -16,14 +16,14 @@ metadata:
 **命令约定**：脚本目录记作 `S`，每个新 shell 里先设一次——agent 的每次工具调用、每个侧边栏终端都是新进程，同一调用里先设再用：
 
 ```powershell
-$S = "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts"   # Windows（侧边栏终端是 PowerShell 5.1）
+$S = "$env:USERPROFILE\.dsh\skills\ssh-remote-ops\scripts"   # Windows（PowerShell 5.1 / 7.x 均可，版本见本机 LOCAL_HOSTS.md）
 ```
 
 ```sh
 S="$HOME/.dsh/skills/ssh-remote-ops/scripts"                   # macOS / Linux
 ```
 
-下文本机命令在两种 shell 里写法相同；macOS / Linux 上 `python` 通常叫 `python3`。在会话里执行的远程命令一律是 Linux shell 语法，与本机平台无关。PowerShell 里不要把这些脚本的输出再接 `Select-Object`：5.1 按 ANSI 码页解码，中文会变乱码，`-First` 还会提前掐断脚本（实测退出码 -1）；要截断用脚本自带的 `--tail`。
+下文本机命令在两种 shell 里写法相同；macOS / Linux 上 `python` 通常叫 `python3`。在会话里执行的远程命令一律是 Linux shell 语法，与本机平台无关。PowerShell（5.1 与 7 均实测）里不要把这些脚本的输出再接 `Select-Object`：中文会乱码，`-First` 还会提前掐断脚本（原因见 `references/platform.md`）；要截断用脚本自带的 `--tail`。
 
 ## 0. 硬约束
 
@@ -60,7 +60,7 @@ python "$S/ssh_run.py" check <别名> --connect-timeout 10
 
 看解析后的配置用 `ssh -G <别名>`（不连接）；多跳 / 跳板机在 config 配 `ProxyJump` / `ProxyCommand`，`ssh`、会话、`scp` 自动走，不要逐跳登录。下文的 `<write_root>` 是该主机 `~/dsh-work`，执行时替换。
 
-**平台差异**：Windows 没有 ControlMaster 与 `rsync`（用 `scp` / `sftp`），`ssh-agent` 默认停用，侧边栏是 Windows PowerShell 5.1；macOS / Linux 有 ControlMaster（本技能不配置）、通常自带 `rsync`，侧边栏是你自己的默认 shell。Track B 口令助手、校验下载文件命令与全部实测细节见 `references/platform.md`；换机后把实测结果记进 `LOCAL_HOSTS.md`。
+**平台差异**：Windows 没有 ControlMaster 与 `rsync`（用 `scp` / `sftp`），`ssh-agent` 默认停用，侧边栏是 Windows PowerShell 5.1 或 PowerShell 7（取决于 DSH profile 的 `shellCandidates`，见 `references/platform.md`）；macOS / Linux 有 ControlMaster（本技能不配置）、通常自带 `rsync`，侧边栏是你自己的默认 shell。Track B 口令助手、校验下载文件命令与全部实测细节见 `references/platform.md`；换机后把实测结果记进 `LOCAL_HOSTS.md`。
 
 ## 2. 常驻会话（远端命令的主通道）
 
@@ -75,7 +75,7 @@ python "$S/ssh_run.py" check <别名> --connect-timeout 10
    python "$S/keepalive_ssh.py" <别名> --askpass              # Track B（§3）
    ```
 
-   `S` 只需在该终端里设一次；中断后在**同一终端**重跑最后一条即可（不要新开终端）。侧边栏的 shell 因平台而异，对脚本无影响：Windows 上 agent 的 `terminal_*` 终端是 Windows PowerShell 5.1（本机）——`pwsh` 工具是 7.7，两者不同，发进会话的本地命令按 5.1 语法写；macOS / Linux 是用户默认 shell（`$SHELL`，按 DSH 源码，未实测）。原因与版本细节见 `references/platform.md`。
+   `S` 只需在该终端里设一次；中断后在**同一终端**重跑最后一条即可（不要新开终端）。侧边栏的 shell 因平台而异，对脚本无影响：Windows 上 agent 的 `terminal_*` 终端由 profile 的 `shellCandidates` 决定（本机已配成 PowerShell 7.7.0；商店版需写 MSIX 绝对路径，路径失效会静默回落 Windows PowerShell 5.1），所以开终端后先 `$PSVersionTable.PSVersion` 核对一次，本地命令按该版本语法写；`pwsh` 工具始终是 7.7；macOS / Linux 是用户默认 shell（`$SHELL`，按 DSH 源码，未实测）。细节见 `references/platform.md`。
 3. 脚本行为：远端按安装情况尝试 `tmux` → `screen` → 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作；tmux/screen 启动失败时直接落普通 shell）；断开自动重连，连续失败按指数退避（上限 `max(120, --retry-seconds)`）；`--wait-healthy` 先用 `check` 等健康窗口（探测间隔同样退避，不在故障窗口内反复向 sshd 堆积挂起连接；状态行带 `check status=<状态>`：只有 `timeout` 可能是故障窗口，出现其它状态即认证 / 网络问题（§1 表），等不出结果，Ctrl+C 停掉后对症处理）；状态行 `[dsh HH:mm:ss] ...`。可选参数：`--session <名>`（远端 tmux/screen 会话名，默认 `dsh`）、`--retry-seconds N`（重连 / 探测起始间隔秒数，默认 10）、`--check-timeout N`（`--wait-healthy` 的 check 连接超时，默认 8）、`--max-auth-failures N`（仅 `--askpass`：连续快速失败 N 次即停，默认 3，0 = 不限；失败 = 5 min 内 ssh 以 255 退出，不区分原因，§3）、`--askpass-helper <路径>`（仅 `--askpass`：指定口令助手程序；默认自动查找，顺序见 §3）。退出码：`0` 仅 `--dry-run`；`2` 本地错误（参数非法 / 冲突、未找到 ssh、找不到口令助手）；`130` 用户 Ctrl+C 停止；`255` 连续快速失败达上限。
 4. 提示符出现后 `terminal_send` 发 `echo __agent_probe__` 确认控制权；返回 `The user has taken over this terminal; ...` → §2.4。约 30 s 仍无提示符 = 新连接被服务端挂住（`LOCAL_HOSTS.md` 记有此类故障的主机）：按 §2.3 中断后在同一终端重跑（加 `--wait-healthy`）。
 

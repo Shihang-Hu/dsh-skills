@@ -18,7 +18,7 @@ SKILL.md §1 的「平台差异」只列通行行为，本机的实际情况记�
 | 项目 | 本机实测 |
 |---|---|
 | 系统 / SSH 客户端 | 如 `Windows 11，OpenSSH_for_Windows_9.5p2` |
-| 侧边栏 shell | 如 `Windows PowerShell 5.1` / `zsh` |
+| 侧边栏 shell | 如 `PowerShell 7.7`（商店版：profile 给 terminal-controller 配 `shellCandidates` 绝对路径）/ `Windows PowerShell 5.1` / `zsh`；开终端后用 `$PSVersionTable.PSVersion` 或 `echo $SHELL` 核对 |
 | Track B 口令助手 | 如 `askpass.exe`，YYYY-MM-DD 按 `<提交>` 的源码安装 |
 | 其它 | ControlMaster、`rsync`、`ssh-agent` 状态；Linux 桌面装了 `zenity` / `kdialog` / `yad` 中的哪个 |
 
