@@ -5,10 +5,14 @@ name: skills-check
 #   pull_request      任意 PR 的创建/同步
 #   workflow_dispatch 手动触发（Actions 页 Run workflow，或 gh workflow run skills-check）
 # 同一 PR/分支的新运行会取消尚未跑完的旧运行。
-# 运行平台：ubuntu-latest + windows-latest × Python 3.12/3.14 矩阵，全部跑完才出结论；
-# 一方失败不提前取消其它组合（fail-fast: false）。
-# 最低支持的 Python 3.9 只做语法门禁（check_skills.py 用 ast 校验 3.9 语法），
-# 不单独占一个 runner：3.9 已 EOL，运行时差异由 3.12 与 3.14 两端覆盖。
+# 运行平台：ubuntu-latest + windows-latest × Python 3.12/3.14，另加 3.9 档（ubuntu-24.04 + windows-latest；
+# setup-python 没有 Ubuntu 26.04 的 3.9 预编译包），全部跑完才出结论，一方失败不提前取消其它组合（fail-fast: false）。
+# 最低支持的 Python 3.9 在两个平台都实跑全部单测：语法门禁（check_skills.py 用 ast 校验 3.9 语法）
+# 查不出运行时差异——argparse 在 3.9～3.11 对子解析器里 `--` 的处理与 3.12+ 不同（2026-12-08，
+# ssh_run.py run 曾因此在 3.9 下整体不可用）。
+# 退出条件备忘：3.9 已 EOL（2025-10-31，末版 3.9.25），仅为仍用系统 Python 3.9 的用户保留兼容、
+# 不作推荐；当 3.9 约束开始阻碍改动时整体摘除——README/门禁升 3.12、删两档 3.9 CI、
+# 删 check_skills.py 的 AST 门禁、删 ssh_run.py 的 split_remote()（3.12 起 argparse 原生消费 `--`）。
 on:
   push:
   pull_request:
@@ -31,6 +35,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ["3.12", "3.14"]
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
+          - os: windows-latest
+            python: "3.9"
     steps:
       - uses: actions/checkout@v7
 
