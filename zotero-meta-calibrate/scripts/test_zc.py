@@ -223,5 +223,104 @@ class PdfToolDetectionTest(unittest.TestCase):
         self.assertTrue(found is None or isinstance(found, str))
 
 
+class PrecheckSourceFailureTest(unittest.TestCase):
+    """来源全部取证失败时必须在 hints、摘要行、退出码三处可见。
+
+    历史缺陷（2026-12-08 Mac 运行报告 Issue 2）：_get 把网络错误转成 {"error"} 正常返回，
+    build_hints 只跳过「缺失核心字段」提示，cmd_precheck 只看顶层 error → 断网时报「0 条差异」且退出 0。
+    """
+
+    DATA = {"itemType": "journalArticle", "DOI": "10.1038/nature12373", "title": "T",
+            "pages": "1-2", "date": "2001-01-01", "volume": "1"}
+
+    def test_build_hints_flags_all_sources_failed(self):
+        err = {"error": "URLError: <urlopen error EOF occurred in violation of protocol>"}
+        out = zc_sources.build_hints(self.DATA, crossref=err, openalex=err)
+        sources = [h for h in out["hints"] if h["field"] == "sources"]
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["severity"], "warn")
+        self.assertIn("URLError", sources[0]["note"])
+
+    def test_404_is_listed_but_not_a_transport_failure(self):
+        out = zc_sources.build_hints(self.DATA, crossref={"error": "Crossref HTTP 404"},
+                                     openalex={"error": "OpenAlex HTTP 404"})
+        sources = [h for h in out["hints"] if h["field"] == "sources"]
+        self.assertEqual(len(sources), 1)  # 两源都 404：仍然可见
+        self.assertIn("404", sources[0]["note"])
+        desc = zc.unavailable_sources({"sources": {
+            "crossref": {"error": "Crossref HTTP 404"},
+            "openalex": {"error": "OpenAlex HTTP 404"}, "arxiv": None}})
+        self.assertIn("crossref: Crossref HTTP 404", desc)
+        self.assertFalse(zc.is_transport_failure(desc))  # 但不算取证失败，不影响退出码
+
+    def test_one_live_source_is_not_a_failure(self):
+        self.assertEqual(zc.unavailable_sources({"sources": {
+            "crossref": {"title": "T"}, "openalex": {"error": "URLError: x"}, "arxiv": None}}), "")
+
+    def test_nothing_attempted_is_not_a_failure(self):
+        self.assertEqual(zc.unavailable_sources({"sources": {"crossref": None, "openalex": None, "arxiv": None}}), "")
+
+    def test_all_attempted_failed_returns_description(self):
+        desc = zc.unavailable_sources({"sources": {
+            "crossref": {"error": "URLError: a"}, "openalex": {"error": "URLError: b"}, "arxiv": None}})
+        self.assertIn("crossref: URLError: a", desc)
+        self.assertIn("openalex: URLError: b", desc)
+        self.assertTrue(zc.is_transport_failure(desc))
+
+    def _item(self, key):
+        return {"key": key, "citekey": key, "data": dict(self.DATA)}
+
+    def _precheck(self, items, results_by_key):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "snapshot.json").write_text(
+                json.dumps({"meta": {}, "items": items}), encoding="utf-8")
+            buf = io.StringIO()
+            with mock.patch.object(zc.zc_sources, "precheck_item",
+                                   side_effect=lambda it, **_k: results_by_key[it["key"]]), \
+                    contextlib.redirect_stdout(buf):
+                rc = zc.cmd_precheck(SimpleNamespace(run=tmp, out="", concurrency=1,
+                                                     limit=None, only="", no_arxiv=True))
+            evidence = json.loads((Path(tmp) / "evidence.json").read_text(encoding="utf-8"))
+        return rc, buf.getvalue(), evidence
+
+    def _failed(self, key):
+        err = {"error": "URLError: <urlopen error EOF occurred>"}
+        return {"key": key, "citekey": key, "sources": {"crossref": err, "openalex": err, "arxiv": None},
+                "hints": [{"field": "sources", "note": "Crossref/OpenAlex 都未取到数据", "severity": "warn"}],
+                "style_diffs": []}
+
+    def test_all_items_source_failed_exits_1(self):
+        rc, text, evidence = self._precheck([self._item("K1")], {"K1": self._failed("K1")})
+        self.assertEqual(rc, 1)
+        self.assertIn("0 条有告警级差异", text)
+        self.assertIn("1 条来源未取到数据", text)
+        self.assertIn("✗ K1", text)
+        self.assertIn("全部 1 条预检失败", text)
+        self.assertNotIn("仅有 info", text)  # 来源失败的提示不能再被说成「中间名首字母之类的 info」
+        self.assertEqual(evidence["meta"]["source_unavailable"], 1)
+
+    def test_all_items_404_exits_0_but_is_visible(self):
+        nf = {"error": "Crossref HTTP 404"}
+        not_found = {"key": "K1", "citekey": "K1", "sources": {"crossref": nf, "openalex": nf, "arxiv": None},
+                     "hints": [{"field": "sources", "note": "Crossref/OpenAlex 都未取到数据", "severity": "warn"}],
+                     "style_diffs": []}
+        rc, text, _evidence = self._precheck([self._item("K1")], {"K1": not_found})
+        self.assertEqual(rc, 0)  # 404 = 该源无此 DOI，不算预检失败
+        self.assertIn("1 条来源未取到数据", text)
+        self.assertIn("✗ K1", text)
+        self.assertNotIn("全部 1 条预检失败", text)
+
+    def test_partial_source_failure_exits_0_but_is_counted(self):
+        ok = {"key": "K2", "citekey": "K2", "sources": {"crossref": {"title": "Other"}, "openalex": None, "arxiv": None},
+              "hints": [{"field": "title", "note": "标题与 crossref 不一致", "severity": "warn"}], "style_diffs": []}
+        rc, text, evidence = self._precheck([self._item("K1"), self._item("K2")],
+                                            {"K1": self._failed("K1"), "K2": ok})
+        self.assertEqual(rc, 0)
+        self.assertIn("1 条有告警级差异", text)
+        self.assertIn("1 条来源未取到数据", text)
+        self.assertNotIn("全部 2 条预检失败", text)
+        self.assertEqual(evidence["meta"]["source_unavailable"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 name: zotero-meta-calibrate
 description: 用 DSH 的联网/PDF 能力校准 Zotero 文献元数据并安全写回：导出结构化快照（默认最近 24 小时新增，可全库）→ 联网/PDF 取证与提案 → 版本锁写回 + citekey 保护 + BBT 渲染校验。当需要修复 Zotero 中作者、标题、卷期页码、摘要等元数据错误，或核查「通过标识符更新元数据」留下的错漏时使用。
 metadata:
-  version: "2.0"
+  version: "2.1"
   updated: "2026-12-08"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
@@ -42,7 +42,7 @@ python "$zc" precheck --run .tmp/zotero-calibrate-20261205-0900 --concurrency 4
 # 只预检某条：--only Lu2021a    最多 N 条：--limit 20    另存目录：--out DIR    不查 arXiv：--no-arxiv
 ```
 
-产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的原始字段（作者、题名、卷期页、日期等）、`hints`（确定性差异提示）与 `style_diffs`（仅缩写/全名差异，**不强制改写**）。`hints` 只是线索；OpenAlex 姓名只用 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据——只要有一位作者缺 `raw`，该条目就整源不做姓名比对（不回退 `display`）；hints 不比较姓名内部顺序（姓/名颠倒需人工核对）。来源请求失败会自动重试（429/500/502/503/504 与网络错误共 3 次尝试，arXiv 2 次；404 视为无此 DOI、不重试）；没有命中条目、或所有条目预检失败时退出码为 1。
+产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的原始字段（作者、题名、卷期页、日期等）、`hints`（确定性差异提示）与 `style_diffs`（仅缩写/全名差异，**不强制改写**）。`hints` 只是线索；OpenAlex 姓名只用 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据——只要有一位作者缺 `raw`，该条目就整源不做姓名比对（不回退 `display`）；hints 不比较姓名内部顺序（姓/名颠倒需人工核对）。来源请求失败会自动重试（429/500/502/503/504 与网络错误共 3 次尝试，arXiv 2 次；404 视为无此 DOI、不重试）；有 DOI 却 Crossref/OpenAlex 都没取到数据的条目（网络失败或两源都 404）会记一条 `field=sources` 的告警级提示，摘要行单列「K 条来源未取到数据」并逐条打印 `✗`（不计入「有告警级差异」条数，`meta.source_unavailable` 同步计数）；没有命中条目、或所有条目预检失败（取证失败；两源都 404 不算）时退出码为 1。
 
 ## 3. 校准（DSH 主导）
 

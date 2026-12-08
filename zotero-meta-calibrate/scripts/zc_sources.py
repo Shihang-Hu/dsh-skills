@@ -407,6 +407,12 @@ def build_hints(data: dict, *, crossref: dict | None, openalex: dict | None) -> 
         for f in ("DOI", "date", "volume", "pages"):
             if not str(data.get(f) or "").strip() and f not in hinted:
                 add(f, "当前为空（来源可能有值）")
+    elif cur_doi:
+        # 有 DOI 却没有任何一路取到数据（含 404）：必须可见，不能表现得像「全都对」
+        errors = [f"{sname}: {s['error']}" for sname, s in (("crossref", crossref), ("openalex", openalex))
+                  if isinstance(s, dict) and s.get("error")]
+        if errors:
+            add("sources", "Crossref/OpenAlex 都未取到数据，本条未做比对：" + "；".join(errors))
 
     # 去重（同一字段同一提示只保留一条），保持顺序
     seen: set[tuple[str, str, str]] = set()

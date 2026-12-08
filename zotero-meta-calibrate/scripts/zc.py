@@ -308,6 +308,26 @@ def dump_index(path: Path, meta: dict, items: list[dict]) -> None:
 
 # ---------- precheck ----------
 
+NOT_FOUND_MARKERS = ("HTTP 404", "arXiv 无此 ID")
+
+
+def unavailable_sources(result: dict) -> str:
+    """所有尝试过的来源都没取到数据（网络失败或 404）时返回「来源: 错误」描述，否则返回空串。
+
+    fetch_* 把错误转成 {"error": ...} 正常返回、不抛异常；只看顶层 error 时，断网会表现成「全都对」。
+    """
+    tried = {name: s for name, s in (result.get("sources") or {}).items() if isinstance(s, dict)}
+    failed = {name: s["error"] for name, s in tried.items() if s.get("error")}
+    if not tried or len(failed) != len(tried):
+        return ""
+    return "；".join(f"{name}: {text}" for name, text in failed.items())
+
+
+def is_transport_failure(description: str) -> bool:
+    """没取到数据且不是「无此 DOI / 无此 ID」时才算取证失败：404 只提示，不影响退出码。"""
+    return bool(description) and not any(marker in description for marker in NOT_FOUND_MARKERS)
+
+
 def cmd_precheck(args: argparse.Namespace) -> int:
     run_dir = Path(args.run).expanduser().resolve()
     snap = load_json(run_dir / "snapshot.json")
@@ -343,20 +363,33 @@ def cmd_precheck(args: argparse.Namespace) -> int:
     order = {it["key"]: i for i, it in enumerate(items)}
     results.sort(key=lambda r: order.get(r.get("key"), 10 ** 9))
     flagged = [r for r in results if r.get("hints")]
-    warns = [r for r in results if any(h.get("severity") != "info" for h in r.get("hints", []))]
+    # 「有告警级差异」只数字段差异；来源没取到数据的提示（field=sources）单独计数
+    warns = [r for r in results
+             if any(h.get("severity") != "info" and h.get("field") != "sources" for h in r.get("hints", []))]
+    no_src = [(r, desc) for r in results if (desc := unavailable_sources(r))]
+    hard = [desc for _r, desc in no_src if is_transport_failure(desc)]
+    listed = {id(r) for r in warns} | {id(r) for r, _ in no_src}
+    info_only = [r for r in flagged if id(r) not in listed]
     out = Path(args.out).expanduser().resolve() if args.out else run_dir
-    dump_json(out / "evidence.json", {"meta": {"generated_at": now_iso(), "count": len(results), "flagged": len(flagged), "warn": len(warns)}, "items": results})
-    print(f"\n预检完成：{len(results)} 条，{len(warns)} 条有告警级差异（{len(flagged)} 条含提示）→ {out / 'evidence.json'}")
+    dump_json(out / "evidence.json", {"meta": {"generated_at": now_iso(), "count": len(results), "flagged": len(flagged),
+                                               "warn": len(warns), "source_unavailable": len(no_src)}, "items": results})
+    print(f"\n预检完成：{len(results)} 条，{len(warns)} 条有告警级差异（{len(flagged)} 条含提示），"
+          f"{len(no_src)} 条来源未取到数据 → {out / 'evidence.json'}")
+    for r, desc in no_src[:40]:
+        print(f"  ✗ {r.get('citekey') or r.get('key')}: 来源未取到数据，本条未做比对——{desc[:220]}")
     for r in warns[:40]:
         notes = "；".join(h["note"] for h in r["hints"] if h.get("severity") != "info")[:220]
         print(f"  - {r.get('citekey') or r.get('key')}: {notes}")
     if len(warns) > 40:
         print(f"  …（其余 {len(warns) - 40} 条见 evidence.json）")
-    if len(flagged) > len(warns):
-        print(f"  另有 {len(flagged) - len(warns)} 条仅有 info 级提示（中间名首字母等，一般无需改写）")
+    if info_only:
+        print(f"  另有 {len(info_only)} 条仅有 info 级提示（中间名首字母等，一般无需改写）")
     errors = [r for r in results if r.get("error")]
     if errors and len(errors) == len(results):
         print(f"✘ 全部 {len(errors)} 条预检失败（网络或来源不可用）：{errors[0]['error']}")
+        return 1
+    if hard and len(hard) == len(results):
+        print(f"✘ 全部 {len(hard)} 条预检失败（来源全部取证失败，未做比对）：{hard[0][:220]}")
         return 1
     return 0
 
