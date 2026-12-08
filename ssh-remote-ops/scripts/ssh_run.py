@@ -477,9 +477,27 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def split_remote(argv: list[str]) -> tuple[list[str], list[str]]:
+    """把 ``run … -- 远端命令`` 的第一个 ``--`` 切出来，返回 (交给 argparse 的部分, 远端 argv)。
+
+    Python 3.9～3.11 的 argparse 在子解析器里不消费 ``--``（报 unrecognized arguments），且会吞掉
+    远端命令里的 ``--``；3.12 起才正常（2026-12-08 实测 3.9.25 / 3.10.21 / 3.11.16 失败），
+    所以在进入 argparse 前手动切分，各版本行为一致。选项仍须写在 ``--`` 之前，其后内容原样作为
+    远端 argv；不带 ``--`` 的旧写法照旧交给 ``remote`` 的 ``nargs="*"``。
+    """
+    argv = list(argv)
+    if len(argv) > 1 and argv[0] == "run" and "--" in argv:
+        index = argv.index("--")
+        return argv[:index], argv[index + 1:]
+    return argv, []
+
+
 def main(argv: list[str] | None = None) -> int:
     _stdout_utf8()
-    args = build_parser().parse_args(argv)
+    head, remote = split_remote(sys.argv[1:] if argv is None else argv)
+    args = build_parser().parse_args(head)
+    if args.command == "run" and remote:
+        args.remote = remote  # 切出来的远端 argv 不再经过选项解析
     if args.command == "hosts":
         return cmd_hosts(args)
     if args.command == "check":

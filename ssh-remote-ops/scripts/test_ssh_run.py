@@ -441,15 +441,75 @@ class RunArgumentTest(unittest.TestCase):
             ssh_run.main(["run", "host", "--stdin", "--stdin-file", "x", "--", "cat"])
 
 
+class RemoteSeparatorTest(unittest.TestCase):
+    """`run HOST [选项] -- 远端命令` 必须在 Python 3.9～3.14 下解析一致。
+
+    Python ≤3.11 的 argparse 在子解析器里不消费 `--`（报 unrecognized arguments），且会吞掉远端
+    命令里的 `--`；main() 在进入 argparse 前手动切分（Mac 运行报告 Issue 1，2026-12-08 在
+    3.9.25 / 3.10.21 / 3.11.16 复现，3.12.14 起正常）。
+    """
+
+    def _run(self, argv: list[str]) -> tuple[int, str, str, str | None]:
+        rec: dict[str, str] = {}
+
+        def fake_execute(a: list[str], **_k: object) -> ssh_run.ExecutionResult:
+            rec["cmd"] = a[-1]
+            return ssh_run.ExecutionResult(b"", b"", 0, 0.01)
+
+        with mock.patch.object(ssh_run, "execute", fake_execute):
+            code, out, err = run_capture(argv)
+        return code, out, err, rec.get("cmd")
+
+    def test_split_only_touches_run_and_first_separator(self) -> None:
+        self.assertEqual(ssh_run.split_remote(["run", "h", "--tail", "5", "--", "git", "--", "log"]),
+                         (["run", "h", "--tail", "5"], ["git", "--", "log"]))
+        self.assertEqual(ssh_run.split_remote(["run", "h", "echo", "legacy"]),
+                         (["run", "h", "echo", "legacy"], []))
+        self.assertEqual(ssh_run.split_remote(["check", "h"]), (["check", "h"], []))
+
+    def test_options_before_separator_still_apply(self) -> None:
+        code, out, err, _cmd = self._run(["run", "h", "--dry-run", "--", "echo", "a b"])
+        self.assertEqual(code, 0)
+        self.assertIn(" -T h ", out)
+        self.assertIn("'a b'", out)  # 含空格的单个远端参数被引用
+        self.assertNotIn("--dry-run", out)  # 选项在 -- 之前，已被消费，不会漏进远端命令
+        self.assertEqual(err, "")
+
+    def test_remote_may_contain_separator(self) -> None:
+        code, _out, _err, cmd = self._run(["run", "h", "--", "git", "--", "log"])
+        self.assertEqual(code, 0)
+        self.assertEqual(cmd, "git -- log")
+
+    def test_options_after_separator_are_remote_args(self) -> None:
+        code, _out, _err, cmd = self._run(["run", "h", "--", "--dry-run"])
+        self.assertEqual(code, 0)
+        self.assertEqual(cmd, "--dry-run")  # 真的执行了 ssh（execute 被调），说明没被当成选项
+
+    def test_legacy_form_without_separator_still_works(self) -> None:
+        code, _out, _err, cmd = self._run(["run", "h", "echo", "legacy"])
+        self.assertEqual(code, 0)
+        self.assertEqual(cmd, "echo legacy")
+
+    def test_empty_remote_after_separator_is_local_error(self) -> None:
+        code, out, err, cmd = self._run(["run", "h", "--"])
+        self.assertEqual(code, 2)
+        self.assertIn("缺少远端命令", err)
+        self.assertIsNone(cmd)
+        self.assertEqual(out, "")
+
+
 class HostValidationTest(unittest.TestCase):
     def test_run_rejects_host_starting_with_dash(self) -> None:
+        # `--` 之后一律是远端命令：`run --dry-run -- -oProxyCommand=… hostname` 其实缺 host，
+        # 由 argparse 以退出码 2 拒绝（2026-12-08 起 main() 先切分 `--`，各 Python 版本一致）；无论如何不能执行 ssh
         with mock.patch.object(ssh_run, "execute",
                                side_effect=AssertionError("不应执行 ssh")):
-            code, out, err = run_capture(
-                ["run", "--dry-run", "--", "-oProxyCommand=calc.exe", "hostname"])
-        self.assertEqual(code, 2)
-        self.assertIn("不能以", err)
-        self.assertEqual(out, "")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                ssh_run.main(["run", "--dry-run", "--", "-oProxyCommand=calc.exe", "hostname"])
+        self.assertEqual(cm.exception.code, 2)
+        # 直接调用 cmd_run 的调用方仍有 validate_host 兜底
+        with self.assertRaises(ValueError):
+            ssh_run.validate_host("-oProxyCommand=calc.exe")
 
     def test_check_rejects_host_starting_with_dash(self) -> None:
         with mock.patch.object(ssh_run, "execute",
