@@ -20,13 +20,25 @@ from pathlib import Path
 SCRIPT = Path(__file__).resolve().parent / "askpass_gui.sh"
 
 
+def _is_wsl_launcher(path: str) -> bool:
+    """WSL 自带的 bash.exe / sh.exe（System32、WindowsApps 下的启动器）不是 POSIX sh：
+    它进 WSL 执行，Windows 路径与挂载点语义都不同，不能拿来跑 askpass_gui.sh。"""
+    if os.name != "nt":
+        return False
+    parent = os.path.normcase(os.path.dirname(path))
+    return parent.endswith("\\windowsapps") or parent.endswith("\\system32")
+
+
 def find_sh() -> str | None:
+    # Windows 优先用 Git for Windows 自带的 bash：PATH 上的 bash.exe 可能是 WSL 启动器（装了 WSL 时）
+    git_bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
+    if os.name == "nt" and git_bash.is_file():
+        return str(git_bash)
     for name in ("sh", "bash"):
         found = shutil.which(name)
-        if found:
+        if found and not _is_wsl_launcher(found):
             return found
-    git_bash = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
-    return str(git_bash) if git_bash.is_file() else None
+    return None
 
 
 SH = find_sh()
