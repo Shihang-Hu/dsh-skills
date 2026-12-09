@@ -442,11 +442,11 @@ class RunArgumentTest(unittest.TestCase):
 
 
 class RemoteSeparatorTest(unittest.TestCase):
-    """`run HOST [选项] -- 远端命令` 必须在 Python 3.9～3.14 下解析一致。
+    """`run HOST [选项] -- 远端命令` 必须在 Python 3.11～3.14 下解析一致。
 
     Python ≤3.11 的 argparse 在子解析器里不消费 `--`（报 unrecognized arguments），且会吞掉远端
-    命令里的 `--`；main() 在进入 argparse 前手动切分（Mac 运行报告 Issue 1，2026-12-08 在
-    3.9.25 / 3.10.21 / 3.11.16 复现，3.12.14 起正常）。
+    命令里的 `--`；main() 在进入 argparse 前手动切分（Mac 运行报告 Issue 1，2026-12-08 实测
+    3.11.16 复现，3.12.14 起正常）。
     """
 
     def _run(self, argv: list[str]) -> tuple[int, str, str, str | None]:

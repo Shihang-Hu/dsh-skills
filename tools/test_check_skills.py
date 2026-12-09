@@ -211,12 +211,12 @@ class CheckSkillsTest(_SkillRepoFixture, unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("语法错误", out)
 
-    def test_python39_syntax_gate(self):
+    def test_python311_syntax_gate(self):
         (self.skill / "scripts" / "run.py").write_text(
-            "match 1:\n    case 1:\n        pass\n", encoding="utf-8")
+            "type Alias = int\n", encoding="utf-8")  # 3.12+ 语法，应被 3.11 门禁拦下
         code, out = self.run_main()
         self.assertEqual(code, 1)
-        self.assertIn("Python 3.9", out)
+        self.assertIn("Python 3.11", out)
 
     def test_bom_script_fails(self):
         (self.skill / "scripts" / "run.py").write_bytes(b"\xef\xbb\xbfx = 1\n")

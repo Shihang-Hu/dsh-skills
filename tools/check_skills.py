@@ -26,7 +26,7 @@ DSH 依据（按本机 0.2.2-rc.5 源码核对，0.2.x 通用）:
      映射。块标量（|、>）与其它嵌套写法自检无法核对，故按问题上报（DSH 能解析，但自检会漏）。
      metadata 为仓库约定：须含 version（数字点分，建议加引号以免 YAML 解析成数字）与
      updated（YYYY-MM-DD）；
-  6. scripts/*.py 语法可编译，且不越出 README 声明的最低版本 Python 3.9 语法；
+  6. scripts/*.py 语法可编译，且不越出 README 声明的最低版本 Python 3.11 语法；
   7. SKILL.md 写到的 `scripts/<文件>`（任意扩展名）必须真实存在；
   8. scripts/ 下的 .py 应在 SKILL.md 里被提到，或被同目录其他脚本 import（否则疑似死脚本；
      test_*.py 是单测，豁免）；
@@ -54,7 +54,7 @@ import sys
 from pathlib import Path
 
 MAX_DESCRIPTION = 500
-MIN_PYTHON = (3, 9)
+MIN_PYTHON = (3, 11)
 ALLOWED_KEYS = {"name", "description", "whenToUse", "metadata",
                 "disable-model-invocation", "user-invocable"}
 LEGACY_KEYS = {"disableModelInvocation", "modelInvocable", "userInvocable"}
