@@ -1,15 +1,15 @@
 ---
 name: ssh-remote-ops
-description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、侧边栏常驻会话（命令都走会话、被占用可重开、断线自动重连）、非交互安全执行与输出治理、tmux/screen 长任务保活、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
+description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、侧边栏常驻会话（命令都走会话、被用户接管优先交还、交还不了可重开、断线自动重连）、非交互安全执行与输出治理、tmux/screen 长任务保活、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "2.8"
-  updated: "2026-12-08"
+  version: "2.9"
+  updated: "2026-12-13"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
 # SSH 远程服务器操作（常驻会话优先）
 
-流程：认证分类（`LOCAL_HOSTS.md` 已知则跳过）→ 开 / 复用该主机常驻会话（被占用就另开，§2.4）→ **远端命令都在会话里执行**（走不通才用 §4）→ 输出落盘 → 报告。
+流程：认证分类（`LOCAL_HOSTS.md` 已知则跳过）→ 开 / 复用该主机常驻会话（被用户接管先请交还，交还不了才另开，§2.4）→ **远端命令都在会话里执行**（走不通才用 §4）→ 输出落盘 → 报告。
 
 脚本只用 Python 标准库，Windows / macOS / Linux 同一套（各平台的实测范围见 §1「平台差异」）：`scripts/ssh_run.py`（`hosts` / `check` / `run`；`run` 是备用通道，§4）、`scripts/keepalive_ssh.py`（常驻会话，§2）、`scripts/askpass_setup.py`（安装 Track B 口令助手：Windows 编译 `askpass.exe`，macOS / Linux 安装 `scripts/askpass_gui.sh`，§3）；自测见 §9。
 
@@ -27,7 +27,7 @@ S="$HOME/.dsh/skills/ssh-remote-ops/scripts"                   # macOS / Linux
 
 ## 0. 硬约束
 
-1. **终端始终最高优先级，且尽量只用一个**：远端命令都走侧边栏常驻会话（§2）——有可用会话就复用（一次性的单条命令也走它），被用户接管就另开一个（§2.4），不因此改走新连接。`ssh_run.py run`、`scp`、隧道都是新建连接，只在终端确实走不通或明确需要独立连接时用（§4）；故障窗口内不新建连接、不重试（§2.3）。人机接力（§2.4）是最后手段。
+1. **终端始终最高优先级，且尽量只用一个**：远端命令都走侧边栏常驻会话（§2）——有可用会话就复用（一次性的单条命令也走它）；被用户接管先请其交还、仍用同一个（§2.4），交还不了才另开，不因此改走新连接。`ssh_run.py run`、`scp`、隧道都是新建连接，只在终端确实走不通或明确需要独立连接时用（§4）；故障窗口内不新建连接、不重试（§2.3）。人机接力（§2.4）是最后手段。
 2. **认证归用户**：绝不代输密码 / 验证码，凭证不进命令、环境变量、脚本、聊天、日志；不用 `sshpass` / `expect` / UI 自动化。密码主机用 `--askpass` 弹窗（§3），走不通才人机接力（§2.4）；sudo 需要密码时同样由用户在终端输入，或先用 `sudo -n` 确认免密。
 3. **动作分级**：只读探测（`hostname`、`ls`、`df`、`nvidia-smi`、`tail`）直接做；`sudo`、`rm`、覆盖文件、`kill`、重启 / 停服务、`pip install`、`sbatch` / 提交作业、改 `~/.bashrc` 或系统配置 → 先展示具体命令与影响，确认后执行。
 4. **写入边界**：服务器默认只读；写入限 `write_root`（该主机 `~/dsh-work`，见 `LOCAL_HOSTS.md`），内部路径任意。首次建目录 `umask 077 && mkdir -p`，写前核对属主 / 权限与 `df -h`（超算查 `quota` / `mmlsquota`）；大文件或 I/O 密集任务用站点 scratch/work（属 `write_root` 之外，先确认）。不写 home 根、系统 `/tmp`、`/etc`、系统目录、他人目录；产物回传后按清单只删本任务文件。
@@ -66,7 +66,7 @@ python "$S/ssh_run.py" check <别名> --connect-timeout 10
 
 ### 2.1 开 / 复用
 
-1. `terminal_list` / `user_terminal_list` 查该主机终端：有 → 复用（`terminal_read` / `terminal_send`）；没有 → `terminal_open(type="shell", name="<别名>")`。DSH 的 `terminal_*` 会话就是**持久终端**（跨工具调用保状态、在侧边栏可见、用户可接管），也是唯一能承载 `ssh -t` 的通道；一次性 shell 工具每次都是新进程，跑不了常驻连接。同主机尽量只留一个 agent 终端（用户接管的那个不算）：要另开先告知，接管结束后关掉自己开的那个，回到一个。
+1. `terminal_list` 查该主机的 agent 终端：`control=agent` → 复用（`terminal_read` / `terminal_send`）；`control=user` → 只读，按 §2.4 请用户交还；没有 → `terminal_open(type="shell", name="<别名>")`。`user_terminal_list` 只列用户控制的终端（含被接管的 agent 终端），交还后不再列出，不能用作复用判断。DSH 的 `terminal_*` 会话就是**持久终端**（跨工具调用保状态、在侧边栏可见、用户可接管），也是唯一能承载 `ssh -t` 的通道；一次性 shell 工具每次都是新进程，跑不了常驻连接。同主机尽量只留一个 agent 终端（用户控制中的也按一个算）：要另开先告知，交还后关掉多开的那个，回到一个。
 2. 在该终端里启动常驻连接（脚本只依赖 Python 标准库，侧边栏是什么 shell 都直接 `python` 跑）：
 
    ```sh
@@ -77,7 +77,7 @@ python "$S/ssh_run.py" check <别名> --connect-timeout 10
 
    `S` 只需在该终端里设一次；中断后在**同一终端**重跑最后一条即可（不要新开终端）。侧边栏的 shell 因平台而异，对脚本无影响：Windows 上 agent 的 `terminal_*` 终端由 profile 的 `shellCandidates` 决定（本机已配成 PowerShell 7.7.0；商店版需写 MSIX 绝对路径，路径失效会静默回落 Windows PowerShell 5.1），所以开终端后先 `$PSVersionTable.PSVersion` 核对一次，本地命令按该版本语法写；`pwsh` 工具始终是 7.7；macOS / Linux 是用户默认 shell（`$SHELL`，按 DSH 源码，未实测）。细节见 `references/platform.md`。
 3. 脚本行为：远端按安装情况尝试 `tmux` → `screen` → 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作；tmux/screen 启动失败时直接落普通 shell）；断开自动重连，连续失败按指数退避（上限 `max(120, --retry-seconds)`）；`--wait-healthy` 先用 `check` 等健康窗口（探测间隔同样退避，不在故障窗口内反复向 sshd 堆积挂起连接；状态行带 `check status=<状态>`：只有 `timeout` 可能是故障窗口，出现其它状态即认证 / 网络问题（§1 表），等不出结果，Ctrl+C 停掉后对症处理）；状态行 `[dsh HH:mm:ss] ...`。可选参数：`--session <名>`（远端 tmux/screen 会话名，默认 `dsh`）、`--retry-seconds N`（重连 / 探测起始间隔秒数，默认 10）、`--check-timeout N`（`--wait-healthy` 的 check 连接超时，默认 8）、`--max-auth-failures N`（仅 `--askpass`：连续快速失败 N 次即停，默认 3，0 = 不限；失败 = 5 min 内 ssh 以 255 退出，不区分原因，§3）、`--askpass-helper <路径>`（仅 `--askpass`：指定口令助手程序；默认自动查找，顺序见 §3）。退出码：`0` 仅 `--dry-run`；`2` 本地错误（参数非法 / 冲突、未找到 ssh、找不到口令助手）；`130` 用户 Ctrl+C 停止；`255` 连续快速失败达上限。
-4. 提示符出现后 `terminal_send` 发 `echo __agent_probe__` 确认控制权；返回 `The user has taken over this terminal; ...` → §2.4。约 30 s 仍无提示符 = 新连接被服务端挂住（`LOCAL_HOSTS.md` 记有此类故障的主机）：按 §2.3 中断后在同一终端重跑（加 `--wait-healthy`）。
+4. 提示符出现后 `terminal_send` 发 `echo __agent_probe__` 确认控制权；返回 `The user has taken over this terminal; ...` → §2.4（交还后先 `terminal_read` 再重发）。约 30 s 仍无提示符 = 新连接被服务端挂住（`LOCAL_HOSTS.md` 记有此类故障的主机）：按 §2.3 中断后在同一终端重跑（加 `--wait-healthy`）。
 
 ### 2.2 执行命令（结束标记协议）
 
@@ -110,13 +110,21 @@ python "$S/ssh_run.py" check <别名> --connect-timeout 10
   - **macOS / Linux**：用 `terminal_send("\x03", submit=false)`——模拟按键，ssh 原样转发给远端，本地脚本不受影响。要停脚本（连接中 / 等健康窗口 / 倒计时）才用 `terminal_signal(SIGINT)`；已连接时它与按键同样被 ssh 转发给远端、脚本继续等（按 OpenSSH 信号语义与脚本契约推断，未真机实测）。
   - **Windows**：`terminal_signal(SIGINT)` 与键入 `\x03` 等价。**连接中 / 等健康窗口 / 倒计时**时会连同本地脚本一起结束（2026-12-08 三种情况在侧边栏实测，本地提示符直接回来）；**已连接**（远端提示符可用）时 ssh 只把它转发给远端，本地脚本不受影响（10 s 内 ssh 仍在运行即视为已转发；此分支未在真实主机上复测）。
 - 会话卡在连接 / 长时间无提示符：发 `SIGINT` → 确认本地提示符回来 → 在**同一终端**重跑（加 `--wait-healthy`）。若看到的不是本地提示符而是 `[dsh ...] 连接结束 ... 后重连`（循环还在），倒计时期间再发一次 `SIGINT`，提示符回来后再重跑；循环活着时不要输入命令。「认证后挂起」（见 `LOCAL_HOSTS.md` 记有此故障的主机）未能按需复现，Ctrl+C 后同样以「本地提示符回来」为准。脚本正在等窗口（`--wait-healthy`）时保持终端别动，恢复后自动接上。
-- 停止常驻会话：关闭该终端即可；远端无 tmux/screen 时普通 shell 随连接断开，长任务按 §5。
+- 停止常驻会话：关闭该终端即可（用户控制中不要关，见 §2.4）；远端无 tmux/screen 时普通 shell 随连接断开，长任务按 §5。
 
-### 2.4 用户接管终端
+### 2.4 用户接管终端（交还优先）
 
-- `terminal_send` 返回 `The user has taken over this terminal; ...`，或用户已手敲输入后，被接管的终端归用户：agent 只能 `terminal_read` / `user_terminal_read`，不往里发命令、不抢回。
-- **默认做法：同主机另开一个侧边栏终端**（`terminal_open(type="shell", name="<别名>-2")`），照常走 §2.1–2.2。远端会话名必须换（如 `--session dsh-agent`）：脚本用 `tmux new -A` / `screen -xRR`，同名会挂进被接管终端正在用的那个远端会话，两边输入互相穿插。有「新连接间歇卡死」故障的主机照常加 `--wait-healthy`；Track B 主机另开要再弹一次密码 + 验证码，先告诉用户「只需再登录这一次」。接管结束后关掉自己开的那个，回到一个。
-- 另开走不通且不在故障窗口（无终端工具等）→ `ssh_run.py run`（§4）。
+- **状态**：`control=agent` 正常用；用户键入 / 粘贴 → `control=user`，只能 `terminal_read`（自己的终端）或 `user_terminal_read`（用户开的终端），只读观察不必交还；send / signal 被拒就回到本节，不要重试；`terminal_close` 只把终端从 agent 列表移除（见下）。交还只对 agent 用 `terminal_open` 开的终端有效（用户自己开的没有交还按钮）。
+- **首选：请用户交还，不另开**——请用户点该终端右上角的「交还给 Agent」（英文 UI：Hand back to agent）；交还后 `terminal_list` 恢复 `control=agent`，用户再键入会重新接管。交还没有自动通知：等用户说一声，或查一次 `terminal_list`；不要循环轮询，用户正在用时不要催。
+- **交还确认**：前台不是 shell 时（本技能的 ssh / `keepalive_ssh.py` 就属此类），DSH 会弹「把终端交还给 Agent？」并说明 Agent 输入会直接发给该系统，请用户确认。**本技能的终端通常前台是 ssh（不是本地 shell），别用本地前台判断能否发送**；看远端屏幕：远端提示符才发，`Password:` / 验证码提示或远端程序仍在跑都不发，交给用户。
+- **交还后先 `terminal_read` 再 send**：用户可能留了半截输入，或本地脚本已被 Ctrl+C 停掉；若用户刚手动输入过验证码，先别回读 scrollback（可能回显进会话记录），等屏幕滚过或用户清屏。看最后几行：
+  - 远端提示符、输入行为空 → 发 `echo __agent_probe__` 确认，再按 §2.2 执行；
+  - 输入行有残留文字 → 确认屏幕停在 shell 提示符（本地或远端）后，`terminal_send("\x03", submit=false)` 清行，再 probe；
+  - 屏幕是 `[dsh ...] 连接结束 ... 后重连` 倒计时 → 等提示符回来，别发；卡住按 §2.3 中断后重跑；
+  - 只剩本地 PowerShell 提示符（ssh 脚本已停）→ 在同一终端重跑 §2.1 的 `keepalive_ssh.py`，再 probe；
+  - 远端有程序在跑 / 密码或验证码提示 → 不发，等结束或请用户处理。
+- **用户控制期间不要 `terminal_close`**：它只把终端从 agent 列表移除，shell 和进程继续为用户跑，之后不能再交还。
+- **备选：另开一个**（用户要继续用、不能交还或确需并行）：`terminal_open(type="shell", name="<别名>-2")`；远端会话名必须换（如 `--session dsh-agent`，否则 `tmux new -A` / `screen -xRR` 会挂进同一会话、两边输入穿插）；Track B 会再弹一次密码 + 验证码，先告知；有「新连接间歇卡死」的主机加 `--wait-healthy`。用户交还后关掉自己另开的那个，回到一个；另开走不通且不在故障窗口（无终端工具等）→ `ssh_run.py run`（§4）。
 - **人机接力是最后手段**，只在终端与 `run` 都走不通时用（故障窗口内新连接挂住、Track B 用户不想再认证、用户主动要求）：每次给**一个可直接粘贴的块**，用户粘贴回车、看到结束标记后回复「完成」，agent 再读输出；批量命令用 §2.2 的 heredoc。需要重新认证时也只让用户在终端做这一次，别让用户在聊天里发密码 / 验证码。
 
 ## 3. 密码 + 二次验证（Track B：GUI 弹窗认证）
@@ -140,11 +148,11 @@ python "$S/ssh_run.py" check <别名> --connect-timeout 10
 2. 按 §2.1 复用 / 打开终端，运行 `python "$S/keepalive_ssh.py" <别名> --askpass`：自动查找助手，设置 `SSH_ASKPASS` / `SSH_ASKPASS_REQUIRE=force`，状态行打印用的是哪个。查找顺序：`--askpass-helper <路径>` → 已有的环境变量 `SSH_ASKPASS` → 上一步安装的助手 → 系统自带的 askpass（macOS / Linux：`ssh-askpass`、`ksshaskpass`、`lxqt-openssh-askpass` 等）。前两项点名的程序不存在时直接退出 `2`，不悄悄换别的助手。
 3. 桌面弹出口令窗口（Windows「SSH 认证」窗 / macOS 对话框 / Linux 的 zenity 等）：请用户输入密码与动态码（agent 不代输；输错会重弹或失败，接近 sshd / 堡垒机次数限制前停手问用户）。
 4. 提示符出现后 `echo __agent_probe__` 确认控制权；掉线重连会再次弹窗，告诉用户只需再登录这一次。5 min 内连续快速失败（ssh 以 255 退出，不区分弹窗取消、密码 / 验证码错误、主机密钥或网络失败）达 `--max-auth-failures`（默认 3）次时脚本停止并打印重跑命令——无人值守时不要反复重跑，先确认用户在场，避免触发账号锁定；存活 ≥5 min 后掉线不计入。
-5. 回退：弹不出窗口（Linux 无图形会话，即 `DISPLAY` / `WAYLAND_DISPLAY` 未设；缺 `zenity` / `kdialog` / `yad`；助手启动失败）→ §2.4 最后手段的人机接力；用户已接管终端 → 按 §2.4 另开（再认证一次）。密码主机默认不用 `scp` / 隧道（新连接会再认证）：小文件按 §6 走会话，大文件先问用户方案。
+5. 回退：弹不出窗口（Linux 无图形会话，即 `DISPLAY` / `WAYLAND_DISPLAY` 未设；缺 `zenity` / `kdialog` / `yad`；助手启动失败）→ §2.4 最后手段的人机接力；用户已接管终端 → 先请交还（§2.4，不用再认证），交还不了再另开（会再弹一次密码 + 验证码）。密码主机默认不用 `scp` / 隧道（新连接会再认证）：小文件按 §6 走会话，大文件先问用户方案。
 
 ## 4. 备用通道：`ssh_run.py run`（新建连接）
 
-只在两种情况用 `run`（终端优先、只留一个会话见 §0.1）：**终端走不通**（无终端工具、被接管且另开失败，§2.4）；**本来就需要独立连接**（探测 / 验证新连接 / 故障对照、纯脚本化自动化要干净退出码）。故障窗口内不新建连接（§2.3）。
+只在两种情况用 `run`（终端优先、只留一个会话见 §0.1）：**终端走不通**（无终端工具、被接管且用户不交还、另开也失败，§2.4）；**本来就需要独立连接**（探测 / 验证新连接 / 故障对照、纯脚本化自动化要干净退出码）。故障窗口内不新建连接（§2.3）。
 
 ```sh
 python "$S/ssh_run.py" run <别名> --log .tmp/job/ssh.log -- bash -lc 'hostname; nvidia-smi -L'

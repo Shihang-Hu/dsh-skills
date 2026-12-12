@@ -15,3 +15,4 @@ SKILL.md §8 的完整对照表：先按现象定位，再按处理列操作。
 | 桌面弹出口令助手窗口（Windows「SSH 认证」/ macOS 对话框 / Linux 的 zenity 等）而终端无 password 提示 | askpass 的预期行为（§3），窗口里输入即可，不要另开连接 |
 | Track B 弹不出窗口：脚本报「找不到口令助手」，或 ssh 提示 `ssh_askpass` 失败 | 状态行会打印用的是哪个助手。没装先跑 `askpass_setup.py`；Linux 无图形会话、缺 `zenity` / `kdialog` / `yad` 就装上，或用 `--askpass-helper` 指定系统自带的 askpass；仍不行按 §3 第 5 步人机接力 |
 | `run` 命令挂住无输出 | 远端在等 stdin / 密码 / TTY：`--tty`、`sudo -n`、加 `--timeout`，或改常驻会话 / tmux 启动 |
+| `terminal_send` / `terminal_signal` 报 `The user has taken over this terminal` | 用户接管了侧边栏终端（§2.4）：只读等待；请用户点「交还给 Agent」，`terminal_list` 恢复 `control=agent` 后先 `terminal_read` 再发；用户控制期间不要 `terminal_close` |
