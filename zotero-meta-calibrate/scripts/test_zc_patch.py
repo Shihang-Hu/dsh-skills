@@ -200,6 +200,32 @@ class CreatorsValidationTest(unittest.TestCase):
             with self.assertRaises(zc_patch.ProposalError):
                 zc_patch.build_patch(self._current(), self._proposal(bad))
 
+    def test_non_string_creator_fields_raise_proposal_error(self):
+        cases = [
+            [{"creatorType": 5, "firstName": "A", "lastName": "B"}],
+            [{"creatorType": "author", "firstName": 5, "lastName": "B"}],
+            [{"creatorType": "author", "firstName": "A", "lastName": "B", "name": 5}],
+        ]
+        for bad in cases:
+            with self.subTest(bad=bad):
+                with self.assertRaises(zc_patch.ProposalError):
+                    zc_patch.build_patch(self._current(), self._proposal(bad))
+
+    def test_missing_and_null_creator_fields_stay_compatible(self):
+        creators = [
+            {"firstName": "San", "lastName": "Lu"},
+            {"creatorType": None, "firstName": "Ning", "lastName": "Kang"},
+            {"creatorType": "", "firstName": None, "lastName": "Wu"},
+        ]
+        patch, _, warnings = zc_patch.build_patch(
+            self._current(), self._proposal(creators))
+        self.assertEqual(patch.get("creators"), [
+            {"creatorType": "author", "firstName": "San", "lastName": "Lu"},
+            {"creatorType": "author", "firstName": "Ning", "lastName": "Kang"},
+            {"creatorType": "author", "firstName": "", "lastName": "Wu"},
+        ])
+        self.assertEqual(warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()

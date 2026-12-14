@@ -323,9 +323,24 @@ def unavailable_sources(result: dict) -> str:
     return "；".join(f"{name}: {text}" for name, text in failed.items())
 
 
-def is_transport_failure(description: str) -> bool:
-    """没取到数据且不是「无此 DOI / 无此 ID」时才算取证失败：404 只提示，不影响退出码。"""
-    return bool(description) and not any(marker in description for marker in NOT_FOUND_MARKERS)
+def is_transport_failure(description: str, *, sources: dict | None = None) -> bool:
+    """没取到数据且不是「无此 DOI / 无此 ID」时才算取证失败：404 只提示，不影响退出码。
+
+    有 sources 时逐源检查：一个源 404、另一个源网络失败不能因为前者被整体降格。
+    仅传 description 的旧调用按「；」拆开各源错误后同样判断。
+    """
+    if not description:
+        return False
+    if sources is not None:
+        tried = [s for s in sources.values() if isinstance(s, dict)]
+        failed = [s.get("error") for s in tried if s.get("error")]
+        if not tried or len(failed) != len(tried):
+            return False
+        return any(not any(marker in str(err) for marker in NOT_FOUND_MARKERS)
+                   for err in failed)
+    parts = [part for part in description.split("；") if part.strip()]
+    return bool(parts) and any(not any(marker in part for marker in NOT_FOUND_MARKERS)
+                               for part in parts)
 
 
 def cmd_precheck(args: argparse.Namespace) -> int:
@@ -367,14 +382,26 @@ def cmd_precheck(args: argparse.Namespace) -> int:
     warns = [r for r in results
              if any(h.get("severity") != "info" and h.get("field") != "sources" for h in r.get("hints", []))]
     no_src = [(r, desc) for r in results if (desc := unavailable_sources(r))]
-    hard = [desc for _r, desc in no_src if is_transport_failure(desc)]
-    listed = {id(r) for r in warns} | {id(r) for r, _ in no_src}
+    hard = [(r, desc) for r, desc in no_src
+            if is_transport_failure(desc, sources=r.get("sources"))]
+    errors = [r for r in results if r.get("error")]
+    no_src_ids = {id(r) for r, _ in no_src}
+    error_ids = {id(r) for r in errors}
+    hard_ids = {id(r) for r, _ in hard}
+    failed_ids = error_ids | hard_ids
+    unavailable_ids = error_ids | no_src_ids
+    listed = {id(r) for r in warns} | no_src_ids
     info_only = [r for r in flagged if id(r) not in listed]
     out = Path(args.out).expanduser().resolve() if args.out else run_dir
     dump_json(out / "evidence.json", {"meta": {"generated_at": now_iso(), "count": len(results), "flagged": len(flagged),
-                                               "warn": len(warns), "source_unavailable": len(no_src)}, "items": results})
+                                               "warn": len(warns), "source_unavailable": len(unavailable_ids),
+                                               "errors": len(errors), "failed": len(failed_ids)}, "items": results})
+    err_summary = f"，{len(errors)} 条预检异常" if errors else ""
     print(f"\n预检完成：{len(results)} 条，{len(warns)} 条有告警级差异（{len(flagged)} 条含提示），"
-          f"{len(no_src)} 条来源未取到数据 → {out / 'evidence.json'}")
+          f"{len(no_src)} 条来源未取到数据{err_summary}（未取到结果合计 {len(unavailable_ids)} 条）"
+          f" → {out / 'evidence.json'}")
+    for r in errors:
+        print(f"  ✗ {r.get('citekey') or r.get('key')}: 预检异常，未完成——{str(r.get('error') or '')[:220]}")
     for r, desc in no_src[:40]:
         print(f"  ✗ {r.get('citekey') or r.get('key')}: 来源未取到数据，本条未做比对——{desc[:220]}")
     for r in warns[:40]:
@@ -384,12 +411,12 @@ def cmd_precheck(args: argparse.Namespace) -> int:
         print(f"  …（其余 {len(warns) - 40} 条见 evidence.json）")
     if info_only:
         print(f"  另有 {len(info_only)} 条仅有 info 级提示（中间名首字母等，一般无需改写）")
-    errors = [r for r in results if r.get("error")]
-    if errors and len(errors) == len(results):
-        print(f"✘ 全部 {len(errors)} 条预检失败（网络或来源不可用）：{errors[0]['error']}")
-        return 1
-    if hard and len(hard) == len(results):
-        print(f"✘ 全部 {len(hard)} 条预检失败（来源全部取证失败，未做比对）：{hard[0][:220]}")
+    if failed_ids and len(failed_ids) == len(results):
+        if errors:
+            detail = str(errors[0].get("error") or "")
+            print(f"✘ 全部 {len(failed_ids)} 条预检失败（含 {len(errors)} 条预检异常；网络或来源不可用）：{detail[:220]}")
+        else:
+            print(f"✘ 全部 {len(failed_ids)} 条预检失败（来源全部取证失败，未做比对）：{hard[0][1][:220]}")
         return 1
     return 0
 
@@ -609,6 +636,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             "citekey_changed": {},
             "field_issues": {},
             "render_issues": {},
+            "render_skipped": {},
             "versions_after": {},
             "items": [],
         }
@@ -651,11 +679,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
             changed_ck = {k: (pre_ck.get(k), post_ck.get(k)) for k in post_ck
                           if pre_ck.get(k) and post_ck.get(k) and pre_ck[k] != post_ck[k]}
             render_issues: dict[str, list[str]] = {}
+            render_skipped: dict[str, list[str]] = {}
             field_issues: dict[str, list[str]] = {}
             csl_map = bbt.export_csl_json([post_ck[k] for k in post_ck if post_ck.get(k)]) if bbt_ok else {}
             for d in diffs:
                 key = d["patch"]["key"]
                 if key not in after:
+                    render_skipped.setdefault(key, []).append("写后重读未返回该条目，未做 BBT 渲染校验")
                     continue
                 new_data = after[key].get("data") or {}
                 bad = []
@@ -673,15 +703,25 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 if bad:
                     field_issues[key] = bad
                 ck = post_ck.get(key, "")
-                if ck and ck in csl_map:
+                if not bbt_ok:
+                    render_skipped.setdefault(key, []).append("BBT 不可用，未做 BBT 渲染校验")
+                elif not ck:
+                    render_skipped.setdefault(key, []).append("写后无可用 citekey，未做 BBT 渲染校验")
+                elif ck not in csl_map:
+                    render_skipped.setdefault(key, []).append(
+                        "BBT CSL 导出未返回该 citekey（导出失败或遗漏），未做 BBT 渲染校验")
+                else:
                     issues = zc_patch.csl_creator_issues(new_data.get("creators"), csl_map[ck])
                     if issues:
                         render_issues[key] = issues
+            creator_changed = {d["patch"]["key"] for d in diffs if "creators" in d["patch"]}
+            render_blocking = sorted(k for k in render_skipped if bbt_ok and k in creator_changed)
             log.update({
                 "status": "written",
                 "citekey_changed": changed_ck,
                 "field_issues": field_issues,
                 "render_issues": render_issues,
+                "render_skipped": render_skipped,
                 "versions_after": {k: v.get("version") for k, v in after.items()},
             })
             dump_json(log_path, log)
@@ -715,10 +755,18 @@ def cmd_apply(args: argparse.Namespace) -> int:
             print("\n⚠ BBT 渲染作者名异常（可能导致 .bib 作者字段错误）：")
             for k, v in render_issues.items():
                 print(f"  {k}: " + "；".join(v))
+        if render_skipped:
+            print("\n⚠ BBT 渲染校验未完成（以下条目未做姓名切分校验）：")
+            for k, v in render_skipped.items():
+                print(f"  {k}: " + "；".join(v))
+            if render_blocking:
+                print("  写入已成功，但以下 creators 已变更的条目未能校验，按写后校验异常计："
+                      + ", ".join(render_blocking))
         if results["failed"]:
             print("\n提示：写回已部分完成；重试时只需为失败条目重新生成提案。")
         print(f"\n回写日志（可回滚）→ {log_path}")
-        bad = bool(results["failed"]) or bool(changed_ck) or bool(field_issues) or bool(render_issues)
+        bad = (bool(results["failed"]) or bool(changed_ck) or bool(field_issues)
+               or bool(render_issues) or bool(render_blocking))
         return 1 if bad else 0
 
 

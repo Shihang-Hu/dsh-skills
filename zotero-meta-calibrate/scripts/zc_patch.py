@@ -112,6 +112,8 @@ def validate_creators(creators: object) -> None:
 
     - 必须是数组，且每个元素都是 JSON 对象（normalize_creators 会静默跳过非 dict）；
     - 每位作者必须有非空的 lastName 或单字段 name（只有 firstName 会被降级成单字段 name）。
+    - creatorType/name/firstName/lastName 可选或 null，出现时必须是字符串（否则 .strip() 会抛
+      AttributeError，使单条坏提案击穿 apply/revert）。
     normalize_creators 本身仍保持宽松（它还用于比较 Zotero 现有作者），不做修改。
     """
     if not isinstance(creators, list):
@@ -119,6 +121,10 @@ def validate_creators(creators: object) -> None:
     for i, c in enumerate(creators, 1):
         if not isinstance(c, dict):
             raise ProposalError(f"提案 creators 第 {i} 位不是 JSON 对象")
+        for field in ("creatorType", "name", "firstName", "lastName"):
+            value = c.get(field)
+            if value is not None and not isinstance(value, str):
+                raise ProposalError(f"提案 creators 第 {i} 位 {field} 必须是字符串或 null")
         name = c.get("name")
         last = c.get("lastName")
         has_name = isinstance(name, str) and bool(name.strip())

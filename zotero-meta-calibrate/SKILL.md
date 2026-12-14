@@ -2,8 +2,8 @@
 name: zotero-meta-calibrate
 description: 用 DSH 的联网/PDF 能力校准 Zotero 文献元数据并安全写回：导出结构化快照（默认最近 24 小时新增，可全库）→ 联网/PDF 取证与提案 → 版本锁写回 + citekey 保护 + BBT 渲染校验。当需要修复 Zotero 中作者、标题、卷期页码、摘要等元数据错误，或核查「通过标识符更新元数据」留下的错漏时使用。
 metadata:
-  version: "2.1"
-  updated: "2026-12-08"
+  version: "2.2"
+  updated: "2026-12-14"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
@@ -42,7 +42,7 @@ python "$zc" precheck --run .tmp/zotero-calibrate-20261205-0900 --concurrency 4
 # 只预检某条：--only Lu2021a    最多 N 条：--limit 20    另存目录：--out DIR    不查 arXiv：--no-arxiv
 ```
 
-产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的原始字段（作者、题名、卷期页、日期等）、`hints`（确定性差异提示）与 `style_diffs`（仅缩写/全名差异，**不强制改写**）。`hints` 只是线索；OpenAlex 姓名只用 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据——只要有一位作者缺 `raw`，该条目就整源不做姓名比对（不回退 `display`）；hints 不比较姓名内部顺序（姓/名颠倒需人工核对）。来源请求失败会自动重试（429/500/502/503/504 与网络错误共 3 次尝试，arXiv 2 次；404 视为无此 DOI、不重试）；有 DOI 却 Crossref/OpenAlex 都没取到数据的条目（网络失败或两源都 404）会记一条 `field=sources` 的告警级提示，摘要行单列「K 条来源未取到数据」并逐条打印 `✗`（不计入「有告警级差异」条数，`meta.source_unavailable` 同步计数）；没有命中条目、或所有条目预检失败（取证失败；两源都 404 不算）时退出码为 1。
+产出 `evidence.json`：每条含 Crossref/OpenAlex/arXiv 的原始字段（作者、题名、卷期页、日期等）、`hints`（确定性差异提示）与 `style_diffs`（仅单字母首字母↔全名差异，**不强制改写**）。`hints` 只是线索；OpenAlex 姓名只用 `sources.openalex.authors[].raw`（出版方原始串），`display` 是消歧产物，不可当证据——只要有一位作者缺 `raw`，该条目就整源不做姓名比对（不回退 `display`）；hints 不比较姓名内部顺序（姓/名颠倒需人工核对）。来源请求失败会自动重试（429/500/502/503/504 与网络错误共 3 次尝试，arXiv 2 次；404 视为无此 DOI、不重试）；有 DOI 却 Crossref/OpenAlex 都没取到数据的条目（网络失败或两源都 404）会记一条 `field=sources` 的告警级提示，摘要行单列「K 条来源未取到数据」并逐条打印 `✗`（不计入「有告警级差异」条数，`meta.source_unavailable` 同步计数）。`precheck_item` 抛出的顶层异常会逐条打印 `✗ … 预检异常`，计入摘要及 `meta.errors`/`meta.source_unavailable`，并与非 404 的取证失败合并为 `meta.failed`（404 逐源判定：一个源 404、另一个源网络失败仍算取证失败）；没有命中条目、或 `meta.failed` 覆盖全部条目时退出码为 1（两源都 404 不算）。
 
 ## 3. 校准（DSH 主导）
 
@@ -86,7 +86,7 @@ python "$zc" precheck --run .tmp/zotero-calibrate-20261205-0900 --concurrency 4
 - `version` **必填**且必须等于 Zotero 当前版本；给了 `--run` 时还要求等于 `snapshot.json` 同 key 的 `version`、且条目属于该批次快照。任一不符的提案被跳过（版本锁）。
 - `citekey` 可选，但若给出，须与库内当前 citekey、快照 citekey 一致，否则跳过（防止提案套错条目）。
 - 清空字段：`"fields": {"shortTitle": null}` 表示显式清空，必须配合 `apply --allow-clear`；缺该开关时忽略并告警。空串 `""` 始终只忽略（并提示改用 null），不会误清空。
-- `creators` 只接受完整合法列表：非对象条目、或仅给 `firstName` 的条目都会判该提案无效并跳过（不会静默丢作者或降级姓名）；`key`/`itemType` 类型不符同样按提案无效跳过。
+- `creators` 只接受完整合法列表：非对象条目、仅给 `firstName` 的条目、或 `creatorType`/`name`/`firstName`/`lastName` 非字符串（缺省或 `null` 除外，`creatorType` 空串回落为 author）都会判该提案无效并跳过（不会静默丢作者、降级姓名或抛 AttributeError）；`key`/`itemType` 类型不符同样按提案无效跳过。
 - `evidence[].source` 写实际抓取的 URL；`quote` 写原文片段，不得虚构来源。有变更但缺 `evidence` 且缺 `notes` 时，`apply` 打印「无来源可追溯」警告（§0.4）并记入日志。
 - `confidence`：`high`（有权威来源直接支持）/`medium`（来源冲突或需人工确认）/`low`（存疑，建议 keep）；缺省按 `low` 处理，`--min-confidence` 高于该值的提案不写回。
 - `--fields` 同时约束 `creators`：只有 `--fields` 里写了 `creators` 才会写作者列表。
@@ -104,7 +104,7 @@ python "$zc" apply --proposals .tmp/.../proposals --run .tmp/... `
 - 强烈建议每次都给 `--run`：省略后只与 Zotero 当前 version 及当前 citekey 比对，不做快照批次/快照 citekey 交叉校验。`--out` 缺省为 run 目录（无 `--run` 时为当前目录）。
 - `--dry-run` 只打印将提交的 patch；确认无误后再真正执行（会弹 Zotero 授权窗，勾选 Always Allow 后免弹）。BBT 不可用时，dry-run 会提示 citekey 保护已改用 Zotero `citationKey` 字段兜底、渲染校验已跳过。
 - 非交互 stdin（DSH 工具环境）里 `input()` 会立即 EOF：**用户确认后加 `--yes`**；脚本检测到非交互 stdin 会打印提示并取消，不会挂起或抛 traceback。
-- 写后做三重校验：重读条目、citekey 比对、Better CSL JSON 渲染（按 author/editor 角色比对姓名切分）；异常打印并写入日志。`von`/`van`/`de` 等前缀按 CSL `non-dropping-particle` 拼回 family 后比较，不会误报粒子姓名；仅真实切分/编码错误才报告。
+- 写后做三重校验：重读条目、citekey 比对、Better CSL JSON 渲染（按 author/editor 角色比对姓名切分）；异常打印并写入日志。`von`/`van`/`de` 等前缀按 CSL `non-dropping-particle` 拼回 family 后比较，不会误报粒子姓名；仅真实切分/编码错误才报告。`render_issues` 只记真实渲染问题；未取得 CSL 结果的条目按 key 和原因记入 `render_skipped` 并告警（BBT 不可用、写后无可用 citekey 也会记录）。若 BBT 探活成功但 CSL 导出失败/漏掉已改 `creators` 的 citekey，日志仍为 `status: written`，但该条未校验且退出码为 1；无作者变更的未校验条目只告警。
 - 有失败条目、写后校验异常、citekey 变化或渲染异常时退出码为 1（正常 0）。部分失败提示「写回已部分完成」，重试只需为失败条目重新生成提案。
 - 用户确认后、实际写 Zotero 前先落盘一次 `status: pending` 日志（写成功后覆盖为 `written`）；任何写回中断（网络、Zotero 重启、401/412 重试失败）都会落盘 `status: failed` + 已记录旧值与本次写回范围，仍可用 `revert --log` 回滚已写入的条目（§6）。
 - 每次写回生成 `applied-<时间戳>.json`（含旧值、写后 version、warnings）与 `apply-report.json`，**不要删除**。
@@ -121,7 +121,7 @@ python "$zc" apply --proposals .tmp/.../proposals --run .tmp/... `
 
 - [ ] 每条改动都有 `evidence`（真实 URL + 原文片段）或明确的 PDF 依据
 - [ ] 姓名扩写均有可靠来源（或保留原缩写）；OpenAlex 只用了 raw_author_name
-- [ ] 姓名大小写修正给出完整 creators；写后 citekey 与 BBT 渲染校验均通过（`render_issues` 为空，否则按 §7 处理）
+- [ ] 姓名大小写修正给出完整 creators；写后 citekey 校验通过且 BBT 渲染校验有覆盖（`render_issues`、`render_skipped` 均为空；否则按 §7 处理，不能当作已校验）
 - [ ] 提案 `version` 来自快照且与写回前当前版本一致（`apply` 未报 version 不符）
 - [ ] 显式清空字段用 `null` + `--allow-clear`，dry-run 已确认，`applied-*.json` 保留旧值
 - [ ] 只写回 `decision=update` 的提案（`keep` 未写回，输出有计数）

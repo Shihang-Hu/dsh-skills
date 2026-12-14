@@ -262,8 +262,15 @@ def _tokens(s: str) -> list[str]:
 
 
 def _abbrev_match(a: str, b: str) -> bool:
-    """缩写/全名风格差异：一方是另一方的词首（如 p ↔ philip、a ↔ anton）。"""
-    return bool(a) and bool(b) and (a.startswith(b) or b.startswith(a))
+    """缩写/全名风格差异：较短侧必须是单个首字母（如 p ↔ philip、a ↔ anton）。
+
+    不能把任意前缀都算作缩写：Li ↔ Liu、Chen ↔ Cheng、Smith ↔ Smit 是常见姓氏差异，
+    应走 kind='diff' 告警，而不是被吞进 style_diffs。
+    """
+    if not a or not b:
+        return False
+    shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
+    return len(shorter) == 1 and shorter.isalpha() and longer.startswith(shorter)
 
 
 def _token_diff(cur: str, src: str) -> dict | None:
