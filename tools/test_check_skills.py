@@ -267,6 +267,14 @@ class CheckSkillsTest(_SkillRepoFixture, unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("未收集到", detail)
 
+    def test_missing_test_files_fail(self):
+        ok, detail = check_skills.run_tests(self.skill)
+        self.assertFalse(ok)
+        self.assertIn("缺少 test_*.py", detail)
+        code, out = self.run_main("--tests")
+        self.assertEqual(code, 1, out)
+        self.assertIn("✘ 单测 demo: 缺少 test_*.py", out)
+
 
 class DocContractTest(_SkillRepoFixture, unittest.TestCase):
     """文档-脚本契约：§ 章节引用、CLI 选项与 references/ 资源。"""
@@ -327,6 +335,16 @@ class DocContractTest(_SkillRepoFixture, unittest.TestCase):
     def test_variable_mapped_script_command_is_checked(self):
         self.write_skill(frontmatter()
                          + "# demo\n\n```powershell\n$r = \"scripts/run.py\"\npython $r --ghost\n```\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("--ghost", out)
+
+    def test_inline_variable_mapped_script_command_is_checked(self):
+        # 真实技能文档把赋值写在行内代码里（如 zotero 的 `$zc = ".../scripts/zc.py"`），
+        # 代码块里后续用 $r 跑脚本时也必须校验选项。
+        self.write_skill(frontmatter()
+                         + "# demo\n\n先设 `$r = \"scripts/run.py\"`，再运行：\n\n"
+                         + "```sh\npython \"$r\" --ghost\n```\n")
         code, out = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn("--ghost", out)

@@ -39,7 +39,7 @@ DSH 依据（按本机 0.2.2-rc.5 源码核对，0.2.x 通用）:
      （SKILL.md 带 BOM 会让 DSH 无法解析 frontmatter）。
   .md 文件按 LF/CRLF 均可解析（与 DSH 一致）。
   --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装），
-  且每个技能的 test_*.py 必须至少收集到 1 个测试（防止测试写坏后静默通过）。
+  每个技能必须存在 test_*.py 并至少收集到 1 个测试且全部通过（防止测试写坏后静默通过）。
 
 退出码: 全部通过 0，否则 1。仅用标准库；frontmatter 只解析上述 YAML 子集。
 """
@@ -72,7 +72,10 @@ VERSION = re.compile(r"^\d+(?:\.\d+)*$")
 SECTION_REF = re.compile(r"§\s*(\d+(?:\.\d+)?)")
 HEADING_NUM = re.compile(r"^#{2,3}\s+(\d+(?:\.\d+)?)", re.M)
 FLAG = re.compile(r"(?<![\w-])(--[a-z][\w-]*)")
-VAR_ASSIGN = re.compile(r'^\s*(?:\$(\w+)|(\w+))\s*=\s*"([^"]*?([\w./-]+\.py))"', re.M)
+# 赋值既可单独成行（代码块里的 PowerShell/Bash 写法），也可位于行内代码/正文
+# （例如 zotero-meta-calibrate 的 `$zc = ".../scripts/zc.py"`）。不加行首
+# 锚点，但变量名左侧不能紧贴单词字符，右值仍限制为 .py 路径。
+VAR_ASSIGN = re.compile(r'(?<![\w$])(?:\$(\w+)|(\w+))\s*=\s*"([^"]*?([\w./-]+\.py))"')
 REFERENCE_REF = re.compile(r"(?<![\w/])references[/\\]([\w./-]+)")
 FENCE = re.compile(r"```.*?```", re.S)
 
@@ -386,9 +389,9 @@ def check_readme(root: Path, skill_names: set[str]) -> list[str]:
 
 
 def run_tests(skill_dir: Path, timeout: int = 600) -> tuple[bool, str]:
-    """运行该技能 scripts/ 下的单测；无单测时视为通过。"""
+    """运行该技能 scripts/ 下的单测；缺少 test_*.py 视为失败。"""
     if not any((skill_dir / "scripts").glob("test_*.py")):
-        return True, "无单测"
+        return False, "缺少 test_*.py 单测文件"
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     try:
         proc = subprocess.run(
