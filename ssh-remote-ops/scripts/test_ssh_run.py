@@ -490,6 +490,16 @@ class RemoteSeparatorTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(cmd, "echo legacy")
 
+    def test_legacy_remote_prefix_before_separator_is_kept(self) -> None:
+        # 旧式写法（没有开头 --）里远端参数含独立 -- 时，argparse 已收到的前缀不能丢。
+        code, _out, _err, cmd = self._run(["run", "h", "echo", "--", "hi"])
+        self.assertEqual(code, 0)
+        self.assertEqual(cmd, "echo hi")
+        # 作为分隔符的 -- 由 argparse 消费（与 3.12+ 原生一致）；-- 之前的 timeout 5 与后续参数都要在。
+        code, _out, _err, cmd = self._run(["run", "h", "timeout", "5", "--", "sleep", "1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(cmd, "timeout 5 sleep 1")
+
     def test_empty_remote_after_separator_is_local_error(self) -> None:
         code, out, err, cmd = self._run(["run", "h", "--"])
         self.assertEqual(code, 2)

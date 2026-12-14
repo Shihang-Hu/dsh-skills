@@ -20,7 +20,9 @@ tmux / screen / 普通登录 shell（有 tmux/screen 时本地断线不丢远端
 
 --wait-healthy 用于"新连接会被服务端间歇挂起"的主机（LOCAL_HOSTS.md 记有此类故障，SKILL.md
 §2.3）：每次连接前先用 ssh_run.py check 等到健康窗口，等待时状态行带出 check 的 status。
-它依赖密钥探测，不能与 --askpass 同用。
+只有 status=timeout 可能是故障窗口、才退避重试；其它状态（hostkey、publickey_rejected、
+needs_interactive、missing_identity、dns、network、unknown 等）立即停止并退出 1，按
+SKILL.md §1 表处理。它依赖密钥探测，不能与 --askpass 同用。
 
 Ctrl+C（SIGINT）会同时送到 ssh 和本脚本：已连接时 ssh 只把它转发给远端并继续运行，
 本脚本照旧等 ssh 退出；ssh 在 CTRL_C_GRACE_SECONDS 内退出、或中断发生在连接 / 等健康窗口 /
@@ -35,8 +37,9 @@ Ctrl+C（SIGINT）会同时送到 ssh 和本脚本：已连接时 ssh 只把它�
   python keepalive_ssh.py <别名> --askpass [--askpass-helper 助手]   # Track B（SKILL.md §3）
   python keepalive_ssh.py <别名> --dry-run          # 只打印 ssh 命令，不连接
 
-退出码: 0 仅 --dry-run 正常结束；2 = 本地错误（参数非法 / 冲突、ssh 未找到、--askpass 找不到
-口令助手）；130 = 用户 Ctrl+C 停止；255 = --askpass 连续快速失败达 --max-auth-failures。
+退出码: 0 仅 --dry-run 正常结束；1 = --wait-healthy 的 check 返回 timeout 以外的状态后停止；
+2 = 本地错误（参数非法 / 冲突、ssh 未找到、--askpass 找不到口令助手）；
+130 = 用户 Ctrl+C 停止；255 = --askpass 连续快速失败达 --max-auth-failures。
 """
 from __future__ import annotations
 
@@ -44,6 +47,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -53,6 +57,7 @@ from pathlib import Path
 from typing import Callable
 
 from askpass_setup import default_output as askpass_helper_path
+from ssh_run import STATUS_TEXT as CHECK_STATUS_TEXT
 
 HERE = Path(__file__).resolve().parent
 SSH_RUN = HERE / "ssh_run.py"
@@ -196,23 +201,32 @@ def run_check(host: str, check_timeout: int) -> tuple[int, str]:
     return proc.returncode, _check_status(proc.stdout or "")
 
 
-def wait_healthy(host: str, check_timeout: int, retry_seconds: int, delay_cap: int) -> bool:
-    """循环 check 直到主机可建立新会话；返回 True 表示用户已中断。
+def wait_healthy(host: str, check_timeout: int, retry_seconds: int,
+                 delay_cap: int) -> tuple[bool, str | None, int]:
+    """循环 check 直到主机可建立新会话。
+
+    返回 (是否已中断, 停止时的 check status, 最近一次 check 的退出码)：健康返回
+    (False, None, 0)，用户中断返回 (True, None, exit)，check 非 0 且状态不是 timeout 时
+    返回 (False, status, exit) 并停止。
 
     探测间隔同样指数退避：故障窗口内每次 check 都会在服务端挂住一个会话，
-    固定短间隔会反复向 sshd 堆积挂起连接。
+    固定短间隔会反复向 sshd 堆积挂起连接。只有 check status=timeout 可能是故障窗口，
+    其它状态（hostkey / publickey_rejected / needs_interactive / missing_identity /
+    dns / network / unknown 等）按 SKILL.md §1 表立即停手，不再重试。
     """
     probe_delay = retry_seconds
     while True:
         # check 子进程与本脚本同在前台，Ctrl+C 会一起收到并退出；这里只看退出码与中断标记。
         exit_code, check_status = run_check(host, check_timeout)
         if interrupted():
-            return True
+            return True, None, exit_code
         if exit_code == 0:
-            return False
+            return False, None, exit_code
+        if check_status != "timeout":
+            return False, check_status, exit_code
         status(f"新连接仍不可用（check status={check_status}），{probe_delay}s 后重试", "yellow")
         if wait_seconds(probe_delay):
-            return True
+            return True, None, exit_code
         probe_delay = min(probe_delay * 2, delay_cap)
 
 
@@ -332,7 +346,8 @@ def build_parser() -> argparse.ArgumentParser:
                              "askpass_setup.py 安装的助手、系统自带的 askpass（macOS / Linux）")
     parser.add_argument("--wait-healthy", action="store_true",
                         help="连接前循环 ssh_run.py check 直到主机可建立新会话；只用于已知会间歇"
-                             "阻塞新连接的主机，不能与 --askpass 同用")
+                             "阻塞新连接的主机，不能与 --askpass 同用；check 状态不是 timeout"
+                             "时立即停止（退出码 1）")
     parser.add_argument("--dry-run", action="store_true", help="只打印将执行的 ssh 命令，不连接")
     parser.add_argument("--check-timeout", type=bounded_int(1, 300), default=8,
                         help="--wait-healthy 时 check 的连接超时秒数，默认 8（check 本地总超时 = 该值 + 20 s）")
@@ -345,11 +360,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def rerun_command(argv: list[str]) -> str:
+    """Format a terminal-ready re-run command for this platform's interactive shell."""
+    parts = [str(part) for part in argv]
+    if os.name == "nt":
+        # The skill's Windows terminal is PowerShell (SKILL.md §2.1). A quoted
+        # executable path at command position needs the call operator, and
+        # single-quoted shlex output is not a command there; list2cmdline gives
+        # the double-quoted argument form PowerShell accepts.
+        return "& " + subprocess.list2cmdline(parts)
+    return shlex.join(parts)
+
+
 def main(argv: list[str] | None = None) -> int:
     global USE_COLOR
     _stdout_utf8()
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     USE_COLOR = _can_color(sys.stdout)
 
     # --askpass-helper 点名了助手，必须同时加 --askpass 才会用到。
@@ -393,8 +421,19 @@ def main(argv: list[str] | None = None) -> int:
             attempt += 1
             if args.wait_healthy:
                 status("等待健康窗口（ssh_run.py check）...", "cyan")
-                if wait_healthy(args.host, args.check_timeout, args.retry_seconds, delay_cap):
+                interrupted_by_user, blocked_status, check_exit = wait_healthy(
+                    args.host, args.check_timeout, args.retry_seconds, delay_cap)
+                if interrupted_by_user:
                     return stop_interrupted()
+                if blocked_status is not None:
+                    status(f"--wait-healthy 停止：check status={blocked_status}，exit={check_exit}"
+                           "（只有 timeout 可能是故障窗口），不再重试", "red")
+                    if check_exit == 2:
+                        status("check 本地错误（exit=2）：检查 ssh 客户端 / 参数（SKILL.md §1）；不重试", "yellow")
+                    else:
+                        status("处理（SKILL.md §1 表）：" + CHECK_STATUS_TEXT.get(
+                            blocked_status, "按 §1 表对症处理，不要反复重试"), "yellow")
+                    return 1
                 status("健康窗口：开始连接", "green")
 
             status(f"连接 {args.host}（第 {attempt} 次）...", "green")
@@ -418,8 +457,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.max_auth_failures > 0 and auth_failures >= args.max_auth_failures:
                 status(f"连续快速失败 {auth_failures} 次（5 分钟内 ssh 以 255 退出，不区分具体原因）："
                        "停止重连，避免触发账号锁定", "red")
-                status(f'用户在场时在同一终端重跑："{sys.executable}" "{Path(__file__).resolve()}" '
-                       f"{args.host} --askpass", "yellow")
+                rerun = rerun_command([sys.executable, str(Path(__file__).resolve()), *raw_argv])
+                status(f"用户在场时在同一终端重跑：{rerun}", "yellow")
                 return 255
 
             delay = args.retry_seconds

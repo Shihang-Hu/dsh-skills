@@ -96,9 +96,13 @@ def compile_windows(out: Path) -> bool:
 def print_usage(out: Path) -> None:
     keepalive = HERE / "keepalive_ssh.py"
     print(f"已安装: {out}")
-    print("直接用侧边栏常驻会话脚本最省事（--askpass 会自动找到它，")
-    print("并设置 SSH_ASKPASS 与 SSH_ASKPASS_REQUIRE=force）：")
-    print(f'  python "{keepalive}" <别名> --askpass')
+    if out.resolve() == default_output().resolve():
+        print("直接用侧边栏常驻会话脚本最省事（--askpass 会自动找到它，")
+        print("并设置 SSH_ASKPASS 与 SSH_ASKPASS_REQUIRE=force）：")
+        print(f'  python "{keepalive}" <别名> --askpass')
+    else:
+        print("这是自定义路径，--askpass 不会自动找到它；请用 --askpass-helper 指定：")
+        print(f'  python "{keepalive}" <别名> --askpass --askpass-helper "{out}"')
     print("也可手动设置环境变量 SSH_ASKPASS=<上面的路径>、SSH_ASKPASS_REQUIRE=force 后运行：")
     print("  ssh <别名>")
 

@@ -473,7 +473,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 10")
     run.add_argument("--dry-run", action="store_true", help="只打印将要执行的 ssh 命令行")
     run.add_argument("remote", nargs="*",
-                     help="-- 之后的远端命令与参数")
+                     help="远端命令与参数（推荐写在 -- 之后；旧式直接列出的写法仍接受）")
     return parser
 
 
@@ -483,7 +483,8 @@ def split_remote(argv: list[str]) -> tuple[list[str], list[str]]:
     Python 3.11（及更早版本）的 argparse 在子解析器里不消费 ``--``（报 unrecognized arguments），
     且会吞掉远端命令里的 ``--``；3.12 起才正常（2026-12-08 实测 3.11.16 失败，3.12.14 起正常），
     所以在进入 argparse 前手动切分，各版本行为一致。选项仍须写在 ``--`` 之前，其后内容原样作为
-    远端 argv；不带 ``--`` 的旧写法照旧交给 ``remote`` 的 ``nargs="*"``。
+    远端 argv；不带 ``--`` 的旧写法照旧交给 ``remote`` 的 ``nargs="*"``。旧写法在 ``--`` 之前
+    已有的远端参数与切出的部分在 main() 里合并，不丢参数（如 ``run HOST echo -- hi``）。
     """
     argv = list(argv)
     if len(argv) > 1 and argv[0] == "run" and "--" in argv:
@@ -497,7 +498,9 @@ def main(argv: list[str] | None = None) -> int:
     head, remote = split_remote(sys.argv[1:] if argv is None else argv)
     args = build_parser().parse_args(head)
     if args.command == "run" and remote:
-        args.remote = remote  # 切出来的远端 argv 不再经过选项解析
+        # argparse 在 -- 前已收到的远端参数（旧式写法，如 run HOST echo -- hi）必须保留；
+        # 合并后与 3.12+ 原生解析一致，不再覆盖丢弃。
+        args.remote = [*args.remote, *remote]
     if args.command == "hosts":
         return cmd_hosts(args)
     if args.command == "check":

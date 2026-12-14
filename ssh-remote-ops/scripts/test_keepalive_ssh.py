@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -59,13 +60,15 @@ NO_HELPER = Path(keepalive_ssh.__file__).resolve().parent / "__no_askpass_helper
 
 
 def run_main(*args: str, exits=(255,), lifetimes=(0.0,), check_exits=(1,),
-             wait_results=None, which="/usr/bin/ssh", env=None, helper=None,
-             which_results=None) -> RunResult:
+             check_statuses=None, wait_results=None, which="/usr/bin/ssh", env=None,
+             helper=None, which_results=None) -> RunResult:
     """进程内跑 main()。
 
     exits / lifetimes：假 ssh 各次的退出码与本次连接存活秒数（用尽后循环取末值），
     用尽后的下一次假 ssh 抛 StopLoop 结束无限循环；
     check_exits：假 ssh_run.py check 逐次退出码（非 0 = 不健康，用尽后取末值）；
+    check_statuses：与 check_exits 对应的 status 序列（缺省：0 → key_ok，其它 → timeout），
+    用于验证 --wait-healthy 只对 timeout 继续退避、其它状态立即停止；
     wait_results：假等待逐次返回值（True = 期间收到 Ctrl+C，用尽后取末值）；
     which：假 shutil.which("ssh") 的结果，None = 本机没有 ssh；
     helper：--askpass 时"askpass_setup.py 安装的助手"的假路径（None = 没安装）；
@@ -90,7 +93,11 @@ def run_main(*args: str, exits=(255,), lifetimes=(0.0,), check_exits=(1,),
         index = counters["check"]
         counters["check"] += 1
         code = check_exits[min(index, len(check_exits) - 1)]
-        return code, ("key_ok" if code == 0 else "timeout")
+        if check_statuses is None:
+            state = "key_ok" if code == 0 else "timeout"
+        else:
+            state = check_statuses[min(index, len(check_statuses) - 1)]
+        return code, state
 
     def fake_wait(seconds: float) -> bool:
         waits.append(seconds)
@@ -243,6 +250,38 @@ class WaitHealthyTest(unittest.TestCase):
         self.assertEqual(result.checks[:2], [("fakehost", 3)] * 2)  # 一次不健康，一次健康
         self.assertEqual(len(result.ssh_calls), 1)  # 随后进入连接阶段
 
+    def test_non_timeout_statuses_stop_immediately(self) -> None:
+        # 只有 timeout 可能是故障窗口；其余状态（含未知）应立即停，不再退避重试。
+        statuses = ("hostkey", "publickey_rejected", "needs_interactive",
+                    "missing_identity", "dns", "network", "unknown", "unknown_probe")
+        for check_status in statuses:
+            with self.subTest(status=check_status):
+                result = run_main("fakehost", "--wait-healthy", "--retry-seconds", "1",
+                                  check_exits=(1,), check_statuses=(check_status,))
+                self.assertEqual(result.code, 1)
+                self.assertEqual(len(result.checks), 1)
+                self.assertEqual(result.waits, [])
+                self.assertEqual(result.ssh_calls, [])
+                self.assertIn(f"check status={check_status}", result.text)
+                self.assertIn("不再重试", result.text)
+                self.assertIn("处理（SKILL.md §1 表）", result.text)
+
+    def test_hostkey_stop_prints_remediation_hint(self) -> None:
+        result = run_main("fakehost", "--wait-healthy", check_exits=(1,),
+                          check_statuses=("hostkey",))
+        self.assertEqual(result.code, 1)
+        self.assertIn("主机密钥", result.text)
+
+    def test_local_check_error_stops_immediately(self) -> None:
+        # 真实 run_check 在 ssh_run.py check 本地错误（exit 2、无 JSON）时给出 unknown。
+        result = run_main("fakehost", "--wait-healthy", check_exits=(2,),
+                          check_statuses=("unknown",))
+        self.assertEqual(result.code, 1)
+        self.assertEqual(len(result.checks), 1)
+        self.assertEqual(result.waits, [])
+        self.assertEqual(result.ssh_calls, [])
+        self.assertIn("check 本地错误（exit=2）", result.text)
+
 
 class AskpassTest(unittest.TestCase):
     """--askpass：查找并设置口令助手；连续快速失败达上限即停，长会话后掉线不计入。
@@ -273,6 +312,27 @@ class AskpassTest(unittest.TestCase):
         self.assertNotIn("BatchMode=yes", argv)
         self.assertEqual(seen_env["SSH_ASKPASS"], str(helper))
         self.assertEqual(seen_env["SSH_ASKPASS_REQUIRE"], "force")
+
+    def test_rerun_command_preserves_original_arguments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = self._helper(tmp)
+            result = run_main("fakehost", "--askpass", "--askpass-helper", str(helper),
+                              "--session", "job42", "--retry-seconds", "1",
+                              "--max-auth-failures", "2", "--check-timeout", "5",
+                              exits=(255, 255), helper=helper)
+        self.assertEqual(result.code, 255)
+        _before, sep, rerun_text = result.text.partition("用户在场时在同一终端重跑：")
+        self.assertEqual(sep, "用户在场时在同一终端重跑：")
+        expected = [sys.executable, str(Path(keepalive_ssh.__file__).resolve()),
+                    "fakehost", "--askpass", "--askpass-helper", str(helper),
+                    "--session", "job42", "--retry-seconds", "1",
+                    "--max-auth-failures", "2", "--check-timeout", "5"]
+        line = rerun_text.splitlines()[0]
+        if os.name == "nt":
+            # PowerShell: call operator + double-quoted list2cmdline form.
+            self.assertEqual(line, "& " + subprocess.list2cmdline(expected))
+        else:
+            self.assertEqual(shlex.split(line), expected)
 
     def test_long_session_drop_is_not_auth_failure(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

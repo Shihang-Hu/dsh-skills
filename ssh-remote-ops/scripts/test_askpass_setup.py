@@ -125,14 +125,19 @@ class PosixInstallTest(unittest.TestCase):
                          askpass_setup.SOURCE_SH.read_bytes().replace(b"\r\n", b"\n"))
         self.assertIn(str(target), out)
         self.assertIn("--askpass", out)
+        self.assertIn("--askpass 会自动找到它", out)  # 默认路径的提示不变
+        self.assertNotIn("--askpass-helper", out)
         if os.name != "nt":  # Windows 的 chmod 只管只读位
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
 
     def test_installs_to_custom_path(self) -> None:
         target = self.tmp / "elsewhere" / "my-askpass"
-        code, _, err = run_capture(["--out", str(target)])
+        code, out, err = run_capture(["--out", str(target)])
         self.assertEqual(code, 0, err)
         self.assertTrue(target.is_file())
+        # 自定义路径不会被 --askpass 自动发现，提示必须给出 --askpass-helper 用法。
+        self.assertIn(f'--askpass-helper "{target}"', out)
+        self.assertNotIn("--askpass 会自动找到它", out)
 
     def test_normalizes_crlf_and_adds_final_newline(self) -> None:
         source = self.tmp / "crlf.sh"
