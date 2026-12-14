@@ -22,6 +22,12 @@ MIKTEX_TEMPLATES = (
 )
 WORD_RE = re.compile(r'<word xMin="([\d.]+)" yMin="([\d.]+)" xMax="([\d.]+)" yMax="([\d.]+)">([^<]+)</word>')
 CAPTION_NUM_RE = re.compile(r"^\d+\.$")
+# 图注起始行“正常词距”的上限：随页宽缩放（612pt 页约 12.2pt），
+# 小于常见分栏中缝留白，避免把并排右栏图注的第一个词接成通栏证据。
+CAPTION_WORD_GAP_RATIO = 0.02
+CAPTION_MIN_WORD_GAP = 8.0
+# 同一视觉行带的 yMin 容差（与 caption_starts 的同行检查一致）。
+CAPTION_LINE_Y_TOL = 3.0
 
 
 def reconfigure(stream):
@@ -122,15 +128,45 @@ def caption_starts(W, words):
     return cands
 
 
+def caption_line_spans_midline(W, words, sy, wx):
+    """图注起始行是否从 wx 起以正常词距连续跨过 W/2（通栏/单栏整行证据）。
+
+    右栏图注（wx >= W/2）本身不算跨栏。“从 wx 向右”按词 xMin 排序，
+    相邻词间距超过随页宽缩放的上限即视为断栏；同行带按 yMin 容差判定。
+    """
+    if wx >= W / 2:
+        return False
+    gap = max(CAPTION_MIN_WORD_GAP, W * CAPTION_WORD_GAP_RATIO)
+    line = sorted(
+        (w for w in words
+         if w[0] >= wx - 0.5 and abs(w[1] - sy) <= CAPTION_LINE_Y_TOL),
+        key=lambda w: w[0],
+    )
+    reach = wx
+    for w in line:
+        if w[0] - reach > gap:
+            break
+        reach = max(reach, w[2])
+        if reach > W / 2:
+            return True
+    return False
+
+
 def anchor_bottom(W, words, sy, wx, token):
-    """图注末词的 yMax+3；优先同栏，找不到再跨栏（整页宽图注）。"""
+    """图注末词的 yMax+3。
+
+    仅当图注起始行从 wx 起以正常词距连续跨过页宽中线（通栏，含单栏整行）时，
+    才在全页同词候选里取最小 yMax；否则只认同栏候选，无命中返回 None
+    （没有跨栏证据时不回退到另一栏）。
+    """
+    hits = [w for w in words if w[4] == token and w[1] > sy - 2]
+    if not hits:
+        return None
+    if caption_line_spans_midline(W, words, sy, wx):
+        return min(w[3] for w in hits) + 3
     in_left = wx < W / 2
-    same = [w[3] for w in words
-            if w[4] == token and w[1] > sy - 2 and (w[0] < W / 2) == in_left]
-    if same:
-        return min(same) + 3
-    anywhere = [w[3] for w in words if w[4] == token and w[1] > sy - 2]
-    return min(anywhere) + 3 if anywhere else None
+    same = [w[3] for w in hits if (w[0] < W / 2) == in_left]
+    return min(same) + 3 if same else None
 
 
 def main():
@@ -144,12 +180,12 @@ def main():
     ap.add_argument("--boxes", default="", help='精确框覆盖，例: "6:7:56,300,556,700"（图号:页码:x0,y0,x1,y1）')
     ap.add_argument("--pdftotext"); ap.add_argument("--pdftoppm")
     a = ap.parse_args()
-    if not a.anchors and not a.boxes:
+    anchors = parse_anchors(a.anchors)
+    boxes = parse_boxes(a.boxes)
+    if not anchors and not boxes:
         ap.error("至少给 --anchors 或 --boxes")
     pdftotext = find_tool("pdftotext", a.pdftotext)
     pdftoppm = find_tool("pdftoppm", a.pdftoppm)
-    anchors = parse_anchors(a.anchors)
-    boxes = parse_boxes(a.boxes)
 
     os.makedirs(a.out, exist_ok=True)
     tmp = tempfile.mkdtemp(prefix="cropfig-")

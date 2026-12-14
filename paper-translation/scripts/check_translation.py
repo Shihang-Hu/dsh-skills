@@ -17,11 +17,31 @@ PLACEHOLDER = [
     (r"TODO", "TODO"), (r"FIXME", "FIXME"), (r"待补", "待补"), (r"【待", "【待"),
     (r"\bCONT\b", "CONT"), (r"[（(]占位[）)]|\[占位\]", "占位"),
 ]
-# 需要页码标注的二级标题排除项
-EXCLUDED_H2 = ("译注汇总", "参考文献", "ORCID")
+# H2 固定栏目按整标题（可带可选章节编号）锚定匹配，不做任意子串豁免。
+# 只移除“1.”“1.2”“1、”或“1 ”这类章节编号，避免把 "3D ..." 的前缀当成编号。
+HEADING_NUMBER_RE = re.compile(r"^\s*\d+(?:\.\d+)*(?:[.、]\s*|\s+)")
+REFERENCES_HEADING_RE = re.compile(
+    r"^(?:参考文献(?:\s*[（(]\s*REFERENCES\s*[）)])?"
+    r"|REFERENCES(?:\s*[（(]\s*参考文献\s*[）)])?)$",
+    re.I,
+)
+NOTES_HEADING_RE = re.compile(r"^译注汇总(?:\s*[（(][^（）()]*[）)])?$")
+ORCID_HEADING_RE = re.compile(r"^ORCID(?![A-Za-z0-9])", re.I)
 # 私有区（PUA）字符与替换字符：PDF 数学字体抽取出错后未复原的典型残渣
 BAD_CHARS = re.compile("[\ue000-\uf8ff\ufffd]")
 CAPTION_RE = re.compile(r"^> \*\*图 (\d+(?:\.\d+)?)\*\*\u3000")
+
+
+def h2_kind(head):
+    """按整标题给 H2 分类：'notes' / 'references' / 'orcid'，普通标题返回 None。"""
+    title = HEADING_NUMBER_RE.sub("", head.strip(), count=1).strip()
+    if NOTES_HEADING_RE.match(title):
+        return "notes"
+    if REFERENCES_HEADING_RE.match(title):
+        return "references"
+    if ORCID_HEADING_RE.match(title):
+        return "orcid"
+    return None
 
 
 def check_file(path):
@@ -50,7 +70,7 @@ def check_file(path):
     for i, ln in enumerate(lines):
         if ln.startswith("## "):
             head = ln[3:]
-            if any(k in head for k in EXCLUDED_H2):
+            if h2_kind(head) is not None:
                 continue
             seg = []
             for j in range(i + 1, min(i + 10, len(lines))):
@@ -100,16 +120,15 @@ def check_file(path):
                 issues.append(f"L{i} 内联引用「见译注汇总第 {n} 条」越界（共 {note_max} 条）")
 
     # 参考文献不应收录（§4：一律不译、不收入，仅在译注说明条数与所在页）
-    # 标题可为「## 参考文献」「## REFERENCES」或双语「## 参考文献（REFERENCES）」；
+    # 标题由 h2_kind 按整标题识别（参考文献 / REFERENCES / 双语形式，可带章节编号）；
     # 只留标题 + 「不收入/未收录」说明（斜体/引用行）不算收录，出现条目内容才报错。
-    ref = re.search(r"^##\s+.*(?:参考文献|REFERENCES)[^\n]*", t, re.M | re.I)
-    if ref:
-        seg = t[ref.end():]
-        nxt = re.search(r"^## ", seg, re.M)
-        if nxt:
-            seg = seg[:nxt.start()]
+    ref_i = next((i for i, ln in enumerate(lines)
+                  if ln.startswith("## ") and h2_kind(ln[3:]) == "references"), None)
+    if ref_i is not None:
         entries = []
-        for s in seg.splitlines():
+        for s in lines[ref_i + 1:]:
+            if s.startswith("## "):
+                break
             s = s.strip()
             if not s:
                 continue

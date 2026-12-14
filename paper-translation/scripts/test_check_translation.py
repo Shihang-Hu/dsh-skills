@@ -67,6 +67,24 @@ def write_doc(tmp, text=GOOD_MD, image=True):
     return md
 
 
+class H2KindTest(unittest.TestCase):
+    """H2 分类为整标题/锚定匹配：保留常见参考文献标题，不把任意含词标题当栏目。"""
+
+    def test_references_heading_variants_are_anchored(self):
+        for head in ("参考文献", "REFERENCES", "references", "参考文献（REFERENCES）",
+                     "REFERENCES (参考文献)", "10 参考文献", "10. 参考文献（REFERENCES）"):
+            with self.subTest(head=head):
+                self.assertEqual(check_translation.h2_kind(head), "references")
+        for head in ("Preferences", "Cross-references", "参考文献说明",
+                     "References and further reading"):
+            with self.subTest(head=head):
+                self.assertIsNone(check_translation.h2_kind(head))
+
+    def test_notes_heading_is_not_a_substring_match(self):
+        self.assertEqual(check_translation.h2_kind("译注汇总"), "notes")
+        self.assertIsNone(check_translation.h2_kind("译注汇总说明"))
+
+
 class CheckFileTest(unittest.TestCase):
     def call_check(self, path):
         # check_translation.py 用 open().read() 不显式关句柄（既有行为，本轮不改检查逻辑），
@@ -157,12 +175,36 @@ class CheckFileTest(unittest.TestCase):
         issues, _ = self.check(GOOD_MD + "\n## 参考文献（REFERENCES）\n1. Someone 2024.\n")
         self.assertIssue(issues, "收录了参考文献章节")
 
+    def test_english_references_heading_is_recognized_and_exempt_from_page_marker(self):
+        issues, _ = self.check(GOOD_MD + "\n## REFERENCES\n1. Someone 2024.\n")
+        self.assertIssue(issues, "收录了参考文献章节")
+        self.assertFalse(any("缺页码标注" in x for x in issues), issues)
+
+    def test_ordinary_headings_containing_references_word_are_not_special(self):
+        for heading in ("Preferences", "Cross-references"):
+            with self.subTest(heading=heading):
+                issues, _ = self.check(GOOD_MD + f"\n## {heading}\nSome prose.\n")
+                self.assertIssue(issues, f"## 标题缺页码标注: {heading}")
+                self.assertFalse(any("收录了参考文献" in x for x in issues), issues)
+        issues, _ = self.check(
+            GOOD_MD + "\n## Preferences\n*（原文 p.9）*\n\nPreference learning.\n")
+        self.assertEqual(issues, [])
+        issues, _ = self.check(
+            GOOD_MD + "\n## 参考文献说明\n*（原文 p.9）*\n\n说明文字。\n")
+        self.assertEqual(issues, [])
+
     def test_references_heading_with_exclusion_note_is_allowed(self):
         # 只留标题 + 「不收入」说明（既有译文体例）不算收录
         issues, _ = self.check(
             GOOD_MD + "\n## 参考文献（REFERENCES）\n\n"
             "*（原文 pp.13–14，共 80 条，保留原文不译、不收入本文档。）*\n\n---\n")
         self.assertFalse(any("参考文献" in x for x in issues), issues)
+
+    def test_english_references_heading_with_exclusion_note_is_allowed(self):
+        issues, _ = self.check(
+            GOOD_MD + "\n## REFERENCES\n\n"
+            "*（原文 pp.13–14，共 80 条，不收入本文档。）*\n")
+        self.assertEqual(issues, [])
 
     def test_missing_glossary_is_reported(self):
         issues, _ = self.check(GOOD_MD.replace("| 英文 | 中译 |\n", ""))
