@@ -88,12 +88,10 @@ git config core.hooksPath .githooks   # 启用（git commit --no-verify 可跳�
 git config --unset core.hooksPath     # 停用
 ```
 
-改动某技能脚本后也可单独运行该技能单测（纯本地，不联网、不建立 SSH/Zotero 连接；`ssh-remote-ops` 里口令助手脚本的用例需要 `sh`，Windows 上自动用 Git for Windows 自带的 bash，没有则跳过）：
+改动某技能脚本后，全量单测用 `python tools/check_skills.py --tests`（自动发现全部技能并运行各自的 `scripts/test_*.py`；纯本地，不联网、不建立 SSH/Zotero 连接；`ssh-remote-ops` 里口令助手脚本的用例需要 `sh`，Windows 上自动用 Git for Windows 自带的 bash，没有则跳过）。只跑单个技能时，把 `<技能目录>` 换为对应目录名：
 
-```powershell
-python -m unittest discover -s paper-translation/scripts -p "test_*.py"
-python -m unittest discover -s ssh-remote-ops/scripts -p "test_*.py"
-python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
+```text
+python -m unittest discover -s <技能目录>/scripts -p "test_*.py"
 ```
 
 ## 环境

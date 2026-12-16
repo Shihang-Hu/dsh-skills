@@ -2,7 +2,7 @@
 name: smilei-reconnection-postprocess
 description: Smilei 2D 磁场重联数据后处理与作图：先读数据目录 namelist 核对常数、物种、矩与网格，再复用 C:\Users\shiha\Documents\Files\Python 仓库（Smilei2D 读帧、Recon2D.py 的 x–z 图、rate.py 重联率、rainbow2 风格），可在任务目录写驱动脚本；复用后仓库零改动（改后回正或工作副本）。同脚本直出 PDF 与 PNG，服务器端按轻量/完整两档处理，交付 ./HANDOVER/<topic>.md + ./HANDOVER/<topic>/。当用户要求「画/后处理 Smilei 重联 2D 图、重联率曲线」「换帧、换量、改范围」「新增重联物理量」或提到 D:/Data 下的 Smilei 输出（Fields0.h5、ParticleBinning）时使用。
 metadata:
-  version: "1.5"
+  version: "1.6"
   updated: "2026-12-17"
 ---
 
@@ -65,7 +65,7 @@ metadata:
 - **读图核对**（agent 用 `read_image` 读同次直出的 PNG，按清单核对）：2D 图：横轴 `\(x/d_\mathrm{i}\)`、纵轴 `\(z/d_\mathrm{i}\)`、色标标签与范围合理（贴合数据量级）、`data.Psi` 的黑色等值线可见且对齐 `xN/yN`、右上 `\(\Omega_\mathrm{i}t=...\)`、刻度朝内；率图：蓝左 Ψ、红右 dΨ/dt，横轴 `\(\Omega_\mathrm{i}t\)`。PNG 只作读图核对/预览用，交付用矢量 PDF。
 - namelist 逐项核对过；`idCase`/`fileDir`/`cacheDir` 与数据一致（工作副本看副本）；新增 case 已记录在交接文档。交接文档中未经运行或核对的内容不写「已复现/一致」。
 - `git -C C:\Users\shiha\Documents\Files\Python status --short` 与使用前一致；曾临时改原仓库则已回正并留 patch/交接记录；未 commit/push。
-- 改过 `get_reconnection_data` 的 `case`/`strBar` 或 `smilei.py` 接口后，跑契约测试（仓库不存在时自动跳过）：`python -m unittest discover -s "$env:USERPROFILE\.dsh\skills\smilei-reconnection-postprocess\scripts" -p "test_*.py"`。
+- 改过 `get_reconnection_data` 的 `case`/`strBar` 或 `smilei.py` 接口后，在技能仓库根目录跑契约测试（未设 `SMILEI_REPO` 时默认核对原仓库 `C:\Users\shiha\Documents\Files\Python`，该仓库不存在时自动跳过）：`python -m unittest discover -s smilei-reconnection-postprocess/scripts -p "test_*.py"`。若按 §5 用工作副本改了 `utils/` 或 `scripts/`，要核对的是副本中的改动：把环境变量 `SMILEI_REPO` 指向副本根（直接含 `utils/`、`scripts/` 的那一层，如 `.tmp/<task-slug>/`，不是它的上级）再运行同一条命令——POSIX：`SMILEI_REPO="<副本根>" python -m unittest discover -s smilei-reconnection-postprocess/scripts -p "test_*.py"`；PowerShell：`$env:SMILEI_REPO = "<副本根>"; python -m unittest discover -s smilei-reconnection-postprocess/scripts -p "test_*.py"; Remove-Item Env:SMILEI_REPO`。
 
 ## 8. 服务器端处理（远程数据）
 
