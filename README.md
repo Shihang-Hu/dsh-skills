@@ -11,6 +11,7 @@
 | [paper-translation](paper-translation/SKILL.md) | 把论文、书籍章节等文档（多为 PDF）翻译为中文 Markdown：文本抽取、页码映射、公式/图注复原、图件裁取、译注规范与独立校验。 |
 | [ssh-remote-ops](ssh-remote-ops/SKILL.md) | 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证，后者用 GUI 口令助手在独立窗口认证）、侧边栏常驻会话（命令都走会话、用户接管优先交还、交还不了可重开、断线自动重连）、非交互安全执行、tmux 长任务、文件传输、端口转发与故障排查。 |
 | [zotero-meta-calibrate](zotero-meta-calibrate/SKILL.md) | 校准 Zotero 文献元数据：导出结构化快照 → 联网/PDF 取证与提案 → 版本锁写回，并做 citekey 保护与 Better BibTeX 渲染校验。 |
+| [smilei-reconnection-postprocess](smilei-reconnection-postprocess/SKILL.md) | Smilei 2D 磁场重联模拟数据的后处理与作图：先核数据目录 namelist，再复用本机 Files\Python 仓库（Smilei2D 读帧、Recon2D.py 的 x–z 重联平面 2D 图、rate.py 重联率，rainbow2 风格），复用后仓库零改动（改后回正或工作副本），同脚本直出 PDF 与 PNG，服务器端按轻量/完整两档处理，交付 ./HANDOVER/<topic>.md + ./HANDOVER/<topic>/。 |
 
 ## 使用
 
@@ -101,6 +102,7 @@ python -m unittest discover -s zotero-meta-calibrate/scripts -p "test_*.py"
 - `paper-translation`：可选 `pdftotext`/`pdftoppm`（poppler 或 MiKTeX）与 LaTeX 环境；裁图脚本需 Pillow，`crop_book_figures.py` 另需 numpy
 - `zotero-meta-calibrate`：Zotero（本机 10.0.10 验证；需开启本地 API 与写入授权）；用 BBT 校验时需安装 Better BibTeX
 - `ssh-remote-ops`：系统自带 OpenSSH 客户端（`ssh`/`scp`/`sftp`）；脚本只用标准库，Windows / macOS / Linux 同一套（Windows 实测；macOS / Linux 的口令助手未真机实测，CI 只验证其参数与失败路径）；侧边栏常驻会话脚本 `scripts/keepalive_ssh.py` 在什么 shell 里都直接 `python` 跑；密码+二次验证主机先跑 `scripts/askpass_setup.py` 安装 GUI 口令助手（Windows 用系统自带 .NET Framework `csc` 编译 `askpass.exe`，无需装 SDK；macOS / Linux 安装 `askpass_gui.sh`，依赖 `osascript`（macOS 自带）或 `zenity` / `kdialog` / `yad` 之一）；主机清单放 `ssh-remote-ops/LOCAL_HOSTS.md`（已被 `.gitignore` 忽略，内含内网信息，勿提交），首次使用可复制同目录 `LOCAL_HOSTS.example.md` 作为模板
+- `smilei-reconnection-postprocess`：需要本机 `C:\Users\shiha\Documents\Files\Python` 仓库及其 `paths.pth` 环境（numpy/h5py/matplotlib/opencv、MiKTeX）；契约测试在仓库不存在时跳过。
 
 ## 许可
 
