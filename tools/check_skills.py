@@ -7,7 +7,7 @@
   python tools/check_skills.py --root DIR
   python tools/check_skills.py --tests    # 额外运行各技能 scripts/ 下的单测
 
-DSH 依据（按本机 0.2.2-rc.5 源码核对，0.2.x 通用）:
+DSH 依据（原按 0.2.2-rc.5 源码核对；当前安装版 0.3.0-rc.3（2026-12-17 门禁通过），未重新逐项核对）:
   - @deepseek-ai/dsh-skill-filesystem：技能根下每个子目录取其 SKILL.md、根下平铺的 *.md 也算
     技能候选；frontmatter 用真 YAML 解析；必填 name（kebab-case）与非空 description；
     旧驼峰调用字段会让技能被整体忽略；会话目录只渲染 name + description
@@ -29,7 +29,8 @@ DSH 依据（按本机 0.2.2-rc.5 源码核对，0.2.x 通用）:
   6. scripts/*.py 语法可编译，且不越出 README 声明的最低版本 Python 3.11 语法；
   7. SKILL.md 写到的 `scripts/<文件>`（任意扩展名）必须真实存在；
   8. scripts/ 下的 .py 应在 SKILL.md 里被提到，或被同目录其他脚本 import（否则疑似死脚本；
-     test_*.py 是单测，豁免）；
+     test_*.py 是单测，豁免）；有非 test_*.py 脚本的技能必须有覆盖它的 test_*.py 且至少
+     1 个非跳过测试通过，纯文档技能免测（见 --tests）；
   9. README.md 的技能表须覆盖全部技能，且不链接不存在的技能；
  10. 文档-脚本契约：正文 §N 引用须有对应 ##/### 编号章节（§0.N 指 §0 第 N 条，仓库约定）；
      每个脚本的 --选项须在 SKILL.md 出现（argparse.SUPPRESS 隐藏的除外）；代码块里针对
@@ -38,8 +39,9 @@ DSH 依据（按本机 0.2.2-rc.5 源码核对，0.2.x 通用）:
  11. 被检查的文本文件（SKILL.md、scripts/*.py）必须是合法 UTF-8 且不带 BOM
      （SKILL.md 带 BOM 会让 DSH 无法解析 frontmatter）。
   .md 文件按 LF/CRLF 均可解析（与 DSH 一致）。
-  --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装），
-  每个技能必须存在 test_*.py 并至少收集到 1 个测试且全部通过（防止测试写坏后静默通过）。
+  --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装）：
+  有脚本的技能必须有覆盖它的 test_*.py 且至少 1 个非跳过测试通过（未收集到测试、全部被
+  跳过都算失败）；纯文档技能（无脚本、无测试）免测。
 
 退出码: 全部通过 0，否则 1。仅用标准库；frontmatter 只解析上述 YAML 子集。
 """
@@ -389,8 +391,19 @@ def check_readme(root: Path, skill_names: set[str]) -> list[str]:
 
 
 def run_tests(skill_dir: Path, timeout: int = 600) -> tuple[bool, str]:
-    """运行该技能 scripts/ 下的单测；缺少 test_*.py 视为失败。"""
-    if not any((skill_dir / "scripts").glob("test_*.py")):
+    """运行该技能 scripts/ 下的单测。
+
+    纯文档技能（无脚本、无测试）免测；有脚本（scripts/ 下非 test_*.py 的 .py）必须有
+    test_*.py，且至少 1 个非跳过测试通过。仅有 test_*.py 的技能照常运行。
+    """
+    scripts_dir = skill_dir / "scripts"
+    py_files = sorted(scripts_dir.glob("*.py")) if scripts_dir.is_dir() else []
+    test_files = [p for p in py_files if TEST_FILE.match(p.name)]
+    has_scripts = any(not TEST_FILE.match(p.name) for p in py_files)
+    has_tests = bool(test_files)
+    if not has_scripts and not has_tests:
+        return True, "免测（无脚本）"
+    if has_scripts and not has_tests:
         return False, "缺少 test_*.py 单测文件"
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     try:
@@ -407,7 +420,13 @@ def run_tests(skill_dir: Path, timeout: int = 600) -> tuple[bool, str]:
     ran = int(match.group(1)) if match else 0
     if ran == 0:
         return False, "test_*.py 存在但未收集到任何测试（检查文件命名与导入）"
+    skipped_match = re.search(r"skipped=(\d+)", output)
+    skipped = int(skipped_match.group(1)) if skipped_match else 0
+    if ran - skipped < 1:
+        return False, f"所有测试被跳过（skipped={skipped}），无有效覆盖"
     count = f"{ran} 个测试"
+    if skipped:
+        count += f"（跳过 {skipped} 个）"
     if proc.returncode == 0:
         return True, f"{count}通过"
     tail = "\n".join(output.strip().splitlines()[-15:])
@@ -415,9 +434,13 @@ def run_tests(skill_dir: Path, timeout: int = 600) -> tuple[bool, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="校验 dsh-skills 仓库结构")
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
-    ap.add_argument("--tests", action="store_true", help="额外运行各技能 scripts/ 下的单测")
+    ap.add_argument("--tests", action="store_true",
+                    help="额外运行各技能 scripts/ 下的单测（纯文档技能免测）")
     args = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")

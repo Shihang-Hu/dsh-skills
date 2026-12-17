@@ -267,7 +267,46 @@ class CheckSkillsTest(_SkillRepoFixture, unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("未收集到", detail)
 
-    def test_missing_test_files_fail(self):
+    def test_doc_only_skill_is_exempt(self):
+        # 新规则：无脚本、无测试文件的纯文档技能免测（旧规则会因缺少 test_*.py 失败）
+        for path in (self.skill / "scripts").iterdir():
+            path.unlink()
+        (self.skill / "scripts").rmdir()
+        self.write_skill(frontmatter() + "# demo\n\n纯文档技能，无脚本。\n")
+        ok, detail = check_skills.run_tests(self.skill)
+        self.assertTrue(ok)
+        self.assertEqual(detail, "免测（无脚本）")
+        code, out = self.run_main("--tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("单测 demo: 免测（无脚本）", out)
+
+    def test_all_tests_skipped_fails(self):
+        (self.skill / "scripts" / "test_skip.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    @unittest.skip('no env')\n"
+            "    def test_skipped(self):\n        pass\n",
+            encoding="utf-8")
+        ok, detail = check_skills.run_tests(self.skill)
+        self.assertFalse(ok)
+        self.assertIn("跳过", detail)
+        self.assertIn("skipped=1", detail)
+        code, out = self.run_main("--tests")
+        self.assertEqual(code, 1, out)
+        self.assertIn("所有测试被跳过", out)
+
+    def test_some_tests_skipped_still_passes(self):
+        (self.skill / "scripts" / "test_mix.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_ok(self):\n        self.assertTrue(True)\n"
+            "    @unittest.skip('no env')\n"
+            "    def test_skip(self):\n        pass\n",
+            encoding="utf-8")
+        ok, detail = check_skills.run_tests(self.skill)
+        self.assertTrue(ok, detail)
+        self.assertIn("跳过 1 个", detail)
+
+    def test_script_without_tests_fails(self):
+        # 新规则下的原「缺 test_*.py」用例：fixture 有 scripts/run.py，故仍须有测试
         ok, detail = check_skills.run_tests(self.skill)
         self.assertFalse(ok)
         self.assertIn("缺少 test_*.py", detail)

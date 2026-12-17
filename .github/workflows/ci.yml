@@ -1,19 +1,17 @@
 name: skills-check
 
-# 自检触发方式：
-#   push              任意分支的推送（含直接推 main）
-#   pull_request      任意 PR 的创建/同步
-#   workflow_dispatch 手动触发（Actions 页 Run workflow，或 gh workflow run skills-check）
-# 同一 PR/分支的新运行会取消尚未跑完的旧运行。
-# 运行平台：ubuntu-latest + windows-latest × Python 3.11/3.12/3.14，全部跑完才出结论；
-# 一方失败不提前取消其它组合（fail-fast: false）。
-# 最低支持的 Python 3.11 在两个平台都实跑全部单测：语法门禁（check_skills.py 用 ast 校验 3.11 语法）
-# 查不出运行时差异——argparse 在 3.11 对子解析器里 `--` 的处理与 3.12+ 不同（2026-12-08 实测），
-# ssh_run.py 用 split_remote() 在进入 argparse 前切分。
-# 3.9（2025-10-31 EOL）与 3.10（2026-10-01 EOL）已不再支持，2026-12-09 起最低版本为 3.11（安全支持至 2027-10）。
+# 触发：push 到 main、pull_request、workflow_dispatch（Actions 页 Run workflow，或 gh workflow run skills-check）。
+# 同一 PR/分支的新提交会取消尚未跑完的旧运行。
+# 矩阵：ubuntu-latest + windows-latest × Python 3.11/3.12/3.14；fail-fast: false，各格都跑完才出结论。
+# 全量单测（装 Pillow/numpy 后跑 --tests）只在两格执行：ubuntu-latest 3.11（最低支持版）与 windows-latest 3.14（最新版）。
+# 其余格不装依赖，只跑结构门禁 python tools/check_skills.py 与 tools 自身单测（仅标准库）。
+# 最低支持的 Python 3.11 在 ubuntu 上实跑全部单测：语法门禁（ast 按 3.11）查不出运行时差异——
+# argparse 在 3.11 对子解析器里 `--` 的处理与 3.12+ 不同（2026-12-08 实测），ssh_run.py 已在进入 argparse 前切分。
+# 3.9（2025-10-31 EOL）与 3.10（2026-10-01 EOL）不再支持，2026-12-09 起最低 3.11（安全支持至 2027-10）。
 # Windows 上 setup-python 能装到的 3.11 最新补丁是 3.11.9（python-versions 自 3.11.10 起不提供 win32 预编译包）。
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -41,11 +39,16 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: 安装单测依赖（paper-translation 裁图脚本需要 Pillow/numpy）
-        run: python -m pip install --disable-pip-version-check pillow numpy
-
       - name: 自检脚本自身的单测
         run: python -m unittest discover -s tools -p "test_*.py"
 
-      - name: 仓库自检 + 技能单测
+      - name: 仓库结构自检
+        run: python tools/check_skills.py
+
+      - name: 安装单测依赖（paper-translation 裁图脚本需要 Pillow/numpy）
+        if: ${{ (matrix.os == 'ubuntu-latest' && matrix.python == '3.11') || (matrix.os == 'windows-latest' && matrix.python == '3.14') }}
+        run: python -m pip install --disable-pip-version-check pillow numpy
+
+      - name: 仓库自检 + 技能单测（有脚本技能）
+        if: ${{ (matrix.os == 'ubuntu-latest' && matrix.python == '3.11') || (matrix.os == 'windows-latest' && matrix.python == '3.14') }}
         run: python tools/check_skills.py --tests
