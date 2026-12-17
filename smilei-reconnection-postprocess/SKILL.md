@@ -2,8 +2,8 @@
 name: smilei-reconnection-postprocess
 description: Smilei 2D 磁场重联数据后处理与作图：先读 namelist 核对常数/物种/矩/网格，复用本地 Python 仓库的读帧、x–z 图、重联率与 rainbow2 风格，可在任务目录写驱动；同脚本直出 PDF+PNG，交付 HANDOVER。当用户要求「画/后处理 Smilei 重联 2D 图、重联率曲线」「换帧/换量/改范围」「新增重联物理量」或提到 D:/Data 下的 Fields0.h5、ParticleBinning 时使用。
 metadata:
-  version: "1.8"
-  updated: "2026-12-17"
+  version: "1.10"
+  updated: "2026-12-18"
 ---
 
 # Smilei 2D 重联后处理（复用零改动，先核 namelist）
@@ -54,8 +54,9 @@ metadata:
 - **标签测试口径**：除 `case _:` 兜底外，每个 `case` 恰好赋一次 `strBar`（`\(...\)` 字符串常量，约定 `r"..."`）；测试还检查仓库接口，细则见 `references/labels.md`。
 
 ## 8. 远程数据（仅服务器路径需要，详见 `references/server.md`）
-- 原始数据只读；派生只写 `~/dsh-work/<task>/`；登录节点只跑 `nice -n 10` 单进程轻量只读 Python；不擅自 `sbatch`/`scancel`，要用计算节点先征得用户同意；不把大 HDF5 拉回本地；带全部 binning 文件的带矩帧不在登录节点跑，或只用 `moments=False` 的场量。SSH 走 `ssh-remote-ops`。
-- 轻量提取/完整后处理两档、依赖替换、`cacheDir` 与无 LaTeX 预览见 `references/server.md`。
+- Python 环境一般用于科学数据分析，一般在登录节点或测试节点运行；判断任务量过重时，征得用户同意后排队使用计算节点。
+- 原始数据只读；派生只写 `~/dsh-work/<task>/`；不擅自 `sbatch`/`scancel`；不把大 HDF5 拉回本地；SSH 走 `ssh-remote-ops`。
+- 提取 / 完整后处理、依赖替换、`cacheDir` 与无 LaTeX 预览见 `references/server.md`。
 
 ## 9. 故障排查
 - `field diagnostic not found`、binning/物种名缺失、`usetex` 失败、`reconnection_rate` 的 `ValueError` 等故障映射见 `references/troubleshooting.md`。

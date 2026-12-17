@@ -4,28 +4,27 @@
 
 ## 纪律
 
-- 原始数据只读；派生只写 `~/dsh-work/<task>/`。
-- 登录节点只跑 `nice -n 10` 单进程轻量只读 Python。
-- 不擅自 `sbatch`/`scancel`；要用计算节点先征得用户同意。
+- Python 环境一般用于科学数据分析，一般在登录节点或测试节点运行。
+- 判断任务量过重时，征得用户同意后排队使用计算节点。
+- 原始数据只读。
+- 派生只写 `~/dsh-work/<task>/`。
+- 不擅自 `sbatch`/`scancel`。
 - 不把大 HDF5 拉回本地。
 
-## 轻量提取（可在登录节点）
+## 轻量提取
 
 - 从 `Fields0.h5` 抽所需帧到 `~/dsh-work/<task>/fieldcache/*.npy`。
 - 只算标量/剖面，导出 CSV/JSON/NPZ。
 - 帧号、字段清单与口径写进交接文档。
 - 只用于显示传输的块平均/降采样/有损图不得回用于定量；定量用完整原始数组。
 
-## 完整后处理（较重）
+## 完整后处理
 
 - `rsync` 仓库 `utils/`、`scripts/`、`colormap/`、`requirements.txt` 到 `~/dsh-work/<task>/`。
 - `uv venv` 建环境装依赖，以 `opencv-python-headless` 替代 `opencv-python`（`utils/utils.py` 顶层 `import cv2`，服务器无 GUI）。
 - `MPLBACKEND=Agg`。
 - 驱动显式传 `fileDir=`、`cacheDir=`（`cacheDir` 指到远端工作目录，不落 `D:/Data/cache/smilei`）。
-
-## 带矩帧不在登录节点跑
-
-读全部 `ParticleBinning*.h5` 的带矩帧相对登录节点限制属重活，不在登录节点跑；需要时先征得用户同意走计算节点，或只用 `moments=False` 的场量。
+- 带矩帧会读全部 `ParticleBinning*.h5`，首次较慢、给足超时；不需要矩时传 `moments=False`。
 
 ## 取回与预览
 

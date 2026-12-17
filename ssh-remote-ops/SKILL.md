@@ -2,8 +2,8 @@
 name: ssh-remote-ops
 description: 通过 SSH 操作远程 Linux 服务器：认证方式判定（密钥/密码+二次验证）、侧边栏常驻会话（命令都走会话、被用户接管优先交还、交还不了可重开、断线自动重连）、非交互安全执行与输出治理、tmux/screen 长任务保活、文件传输、端口转发、故障排查。当任务需要在远程服务器上运行命令、部署、传文件、开隧道或排查 SSH 连接问题时使用。
 metadata:
-  version: "2.11"
-  updated: "2026-12-17"
+  version: "2.13"
+  updated: "2026-12-18"
   location: "user-level (~/.dsh/skills)，全机器可用"
 ---
 
@@ -124,7 +124,7 @@ python "$S/ssh_run.py" run <别名> --dry-run -- bash -lc 'ls -l ~'
 
 - 远端长任务不依赖 SSH 连接存活。常驻会话在远端有 tmux/screen 时已处于其中（名见 `--session`）：前台任务断线不丢、重连回到原处，不必再起；并行任务用 `tmux new-window -d`、`tmux new -d`、`screen -dmS` 或 `nohup ... > log 2>&1 &`，无 tmux/screen 时用 `nohup`。本地后台 job 只保住本地 ssh 进程，`job_kill` / 宿主退出仍会断。
 - 会话里：`nohup ... &` 立即返回；交互式长命令 `terminal_send(..., run_in_background: true)` + `job_output` 轮询；优先一条命令看多项（`tail -n 20 <log>; ls -l <out>`）。
-- 超算 / 共享登录节点：登录节点禁止跑计算，必须 `sbatch`（分区 / qos / `--mem` 按站点）；登录节点只做文件与队列查看（`sinfo`、`squeue -u $USER`）。
+- 超算 / 共享登录节点：Python 环境一般用于科学数据分析，一般在登录节点或测试节点运行；判断任务量过重时，征得用户同意后排队使用计算节点（如 `sbatch`，分区 / qos / `--mem` 按站点）。
 - 结束 / 清理：确认退出码与产物再删；`tmux kill-session` 属写操作，先确认（§0 第 3 条）。
 
 ## 6. 文件传输
