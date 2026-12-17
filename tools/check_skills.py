@@ -19,9 +19,9 @@ DSH 依据（原按 0.2.2-rc.5 源码核对；当前安装版 0.3.0-rc.3（2026-
   1. 每个技能目录（不含 tools/ 与点开头目录）必须有 SKILL.md；
   2. frontmatter 以 --- 起止，含 name、description；name 为 kebab-case 且等于目录名；
   3. description 非空且长度 <= 500（超长会被会话目录截断）；
-  4. 只允许 name/description/whenToUse/metadata/disable-model-invocation/user-invocable；
-     旧字段 disableModelInvocation/modelInvocable/userInvocable 会导致技能被整体忽略；
-     其它未知字段 DSH 会忽略，这里提示以排除笔误；
+  4. 已知字段为 name/description/whenToUse/metadata/disable-model-invocation/user-invocable；
+     旧字段 disableModelInvocation/modelInvocable/userInvocable 会导致技能被整体忽略，按错误上报；
+     其它未知顶层字段 DSH 会忽略，只给 warning（不计失败），用于提示排除笔误；
   5. frontmatter 只覆盖本仓库可校验的 YAML 子集：顶层单行标量 + metadata 下两空格缩进的一级
      映射。块标量（|、>）与其它嵌套写法自检无法核对，故按问题上报（DSH 能解析，但自检会漏）。
      metadata 为仓库约定：须含 version（数字点分，建议加引号以免 YAML 解析成数字）与
@@ -43,7 +43,7 @@ DSH 依据（原按 0.2.2-rc.5 源码核对；当前安装版 0.3.0-rc.3（2026-
   有脚本的技能必须有覆盖它的 test_*.py 且至少 1 个非跳过测试通过（未收集到测试、全部被
   跳过都算失败）；纯文档技能（无脚本、无测试）免测。
 
-退出码: 全部通过 0，否则 1。仅用标准库；frontmatter 只解析上述 YAML 子集。
+退出码: 全部通过 0，否则 1；warning 不算失败。仅用标准库；frontmatter 只解析上述 YAML 子集。
 """
 from __future__ import annotations
 
@@ -299,13 +299,15 @@ def doc_contract_issues(skill_dir: Path, body: str, sources: dict[Path, str]) ->
     return issues
 
 
-def check_skill(skill_dir: Path) -> list[str]:
+def check_skill(skill_dir: Path) -> tuple[list[str], list[str]]:
+    """校验单个技能，返回 (issues, warnings)；warnings 仅提示，不计入失败。"""
     issues: list[str] = []
+    warnings: list[str] = []
     skill_md = skill_dir / "SKILL.md"
     try:
         text = skill_md.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
-        return [f"SKILL.md 不是合法 UTF-8，DSH 无法加载: {exc}"]
+        return [f"SKILL.md 不是合法 UTF-8，DSH 无法加载: {exc}"], warnings
     if text.startswith("\ufeff"):
         issues.append("SKILL.md 以 UTF-8 BOM 开头：DSH 会把它当作首行内容，frontmatter 解析失败"
                       "（该技能不会出现在目录中）；请另存为无 BOM 的 UTF-8")
@@ -314,7 +316,7 @@ def check_skill(skill_dir: Path) -> list[str]:
     parsed = split_frontmatter(text)
     if parsed is None:
         issues.append("SKILL.md 缺少 --- 包裹的 YAML frontmatter（该技能不会出现在目录中）")
-        return issues
+        return issues, warnings
     fields, nested, body, structure_issues = parsed
     issues.extend(structure_issues)
     missing = [k for k in ("name", "description") if not fields.get(k)]
@@ -332,7 +334,7 @@ def check_skill(skill_dir: Path) -> list[str]:
         if key in LEGACY_KEYS:
             issues.append(f"frontmatter 用了旧字段 {key!r}：会导致整个技能被忽略")
         elif key not in ALLOWED_KEYS:
-            issues.append(f"未知 frontmatter 字段 {key!r}（DSH 不会使用；如属笔误请删除）")
+            warnings.append(f"未知 frontmatter 字段 {key!r}（DSH 会忽略；如非笔误可保留）")
     issues.extend(metadata_issues(fields, nested))
     if not body.strip():
         issues.append("SKILL.md 正文为空（加载后没有可执行指令）")
@@ -373,7 +375,7 @@ def check_skill(skill_dir: Path) -> list[str]:
             continue
         issues.append(f"scripts/{script.name} 既未被 SKILL.md 提到也未被其他脚本 import（疑似死脚本）")
     issues.extend(doc_contract_issues(skill_dir, body, sources))
-    return issues
+    return issues, warnings
 
 
 def check_readme(root: Path, skill_names: set[str]) -> list[str]:
@@ -460,14 +462,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"✘ {skill_dir.name}: 缺少 SKILL.md")
             failures += 1
             continue
-        issues = check_skill(skill_dir)
+        issues, warnings = check_skill(skill_dir)
         if issues:
             print(f"✘ {skill_dir.name}: {len(issues)} 项问题")
             for issue in issues:
                 print(f"    - {issue}")
             failures += len(issues)
+        elif warnings:
+            print(f"✔ {skill_dir.name}（{len(warnings)} 项警告）")
         else:
             print(f"✔ {skill_dir.name}")
+        for warning in warnings:
+            print(f"    ⚠ {warning}")
 
     readme_issues = check_readme(root, {d.name for d in skills})
     if readme_issues:

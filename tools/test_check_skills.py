@@ -104,11 +104,36 @@ class CheckSkillsTest(_SkillRepoFixture, unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("旧字段", out)
 
-    def test_unknown_frontmatter_key_fails(self):
+    def test_unknown_frontmatter_key_warns(self):
+        # 未知顶层字段 DSH 会忽略：只给 warning，不计失败
         self.write_skill(frontmatter(extra="license: MIT\n") + "运行 `scripts/run.py`。\n")
         code, out = self.run_main()
-        self.assertEqual(code, 1)
-        self.assertIn("未知 frontmatter 字段", out)
+        self.assertEqual(code, 0, out)
+        self.assertIn("✔ demo（1 项警告）", out)
+        self.assertIn("⚠ 未知 frontmatter 字段 'license'（DSH 会忽略；如非笔误可保留）", out)
+        self.assertIn("全部通过", out)
+        self.assertNotIn("✘", out)
+        # 加 --tests 也不受影响：warning 仍可见，单测照常运行并通过
+        (self.skill / "scripts" / "test_ok.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    def test_ok(self):\n        self.assertTrue(True)\n",
+            encoding="utf-8")
+        code, out = self.run_main("--tests")
+        self.assertEqual(code, 0, out)
+        self.assertIn("✔ demo（1 项警告）", out)
+        self.assertIn("单测 demo: 1 个测试通过", out)
+        self.assertIn("全部通过", out)
+
+    def test_unknown_and_legacy_frontmatter_keys(self):
+        # 旧驼峰字段仍是错误；warning 不计入问题数，两者同时出现时 rc=1
+        self.write_skill(frontmatter(extra="license: MIT\ndisableModelInvocation: true\n")
+                         + "运行 `scripts/run.py`。\n")
+        code, out = self.run_main()
+        self.assertEqual(code, 1, out)
+        self.assertIn("✘ demo: 1 项问题", out)
+        self.assertIn("旧字段 'disableModelInvocation'", out)
+        self.assertIn("⚠ 未知 frontmatter 字段 'license'", out)
+        self.assertIn("1 项未通过", out)
 
     def test_name_directory_mismatch_fails(self):
         self.write_skill(frontmatter(name="other") + "运行 `scripts/run.py`。\n")
