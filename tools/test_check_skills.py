@@ -319,6 +319,22 @@ class CheckSkillsTest(_SkillRepoFixture, unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("所有测试被跳过", out)
 
+    def test_skip_tests_option_skips_named_skill(self):
+        # 依赖本机外部仓库的技能在 CI 上测试全被 skip；显式 --skip-tests 跳过其单测（结构校验照常）
+        (self.skill / "scripts" / "test_skip.py").write_text(
+            "import unittest\n\n\nclass T(unittest.TestCase):\n"
+            "    @unittest.skip('no env')\n"
+            "    def test_skipped(self):\n        pass\n",
+            encoding="utf-8")
+        code, out = self.run_main("--tests", "--skip-tests", "demo")
+        self.assertEqual(code, 0, out)
+        self.assertIn("单测 demo: 已跳过（--skip-tests）", out)
+        self.assertNotIn("所有测试被跳过", out)
+        # 指定了不存在的技能名要报错，避免拼错后静默失效
+        code, out = self.run_main("--tests", "--skip-tests", "ghost")
+        self.assertEqual(code, 1, out)
+        self.assertIn("--skip-tests 指定的技能不存在", out)
+
     def test_some_tests_skipped_still_passes(self):
         (self.skill / "scripts" / "test_mix.py").write_text(
             "import unittest\n\n\nclass T(unittest.TestCase):\n"

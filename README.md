@@ -57,7 +57,7 @@ python -m unittest discover -s <技能目录>/scripts -p "test_*.py"   # 可选�
 
 `--tests` 自动发现全部技能并运行各自的 `scripts/test_*.py`：有脚本的技能必须有覆盖它的 `test_*.py` 且至少 1 个非跳过测试通过；纯文档技能免测。纯本地，不联网、不建立 SSH/Zotero 连接；`ssh-remote-ops` 里口令助手脚本的用例需要 `sh`，Windows 自动用 Git for Windows 自带 bash，没有则跳过；`--tests` 需已装 Pillow/numpy。只跑单个技能时把 `<技能目录>` 换为对应目录名。
 
-CI 在 push 到 `main`、Pull request 与手动触发时运行（Actions 页 Run workflow，或 `gh workflow run skills-check`）；同一 PR 的新提交会取消尚未跑完的旧运行。矩阵与各格任务见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：Ubuntu / Windows × Python 3.11 / 3.12 / 3.14；全量 `--tests` 只在 Ubuntu 3.11 与 Windows 3.14 运行，其余组合不装依赖，只跑结构门禁与 tools 自测。运行记录见 [Actions](https://github.com/Shihang-Hu/dsh-skills/actions/workflows/ci.yml)。
+CI 在 push 到 `main`、Pull request 与手动触发时运行（Actions 页 Run workflow，或 `gh workflow run skills-check`）；同一 PR 的新提交会取消尚未跑完的旧运行。矩阵与各格任务见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：Ubuntu / Windows × Python 3.11 / 3.12 / 3.14；全量 `--tests` 只在 Ubuntu 3.11 与 Windows 3.14 运行，其余组合不装依赖，只跑结构门禁与 tools 自测。CI 用 `--skip-tests smilei-reconnection-postprocess` 跳过依赖本机外部 Python 仓库的契约测试（runner 上没有该仓库）；本地 `--tests` 不跳过它，外部仓库缺失时按「全部跳过」判失败。运行记录见 [Actions](https://github.com/Shihang-Hu/dsh-skills/actions/workflows/ci.yml)。
 
 可选：让本地 commit 前也跑一遍结构自检（一次性配置，只作用于当前克隆）：
 

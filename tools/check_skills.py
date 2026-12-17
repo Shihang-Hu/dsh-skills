@@ -6,6 +6,7 @@
   python tools/check_skills.py            # 校验仓库根（自动定位到本文件上一级）
   python tools/check_skills.py --root DIR
   python tools/check_skills.py --tests    # 额外运行各技能 scripts/ 下的单测
+  python tools/check_skills.py --tests --skip-tests NAME   # 跳过指定技能单测（可重复）
 
 DSH 依据（原按 0.2.2-rc.5 源码核对；当前安装版 0.3.0-rc.3（2026-12-17 门禁通过），未重新逐项核对）:
   - @deepseek-ai/dsh-skill-filesystem：技能根下每个子目录取其 SKILL.md、根下平铺的 *.md 也算
@@ -42,6 +43,9 @@ DSH 依据（原按 0.2.2-rc.5 源码核对；当前安装版 0.3.0-rc.3（2026-
   --tests 时额外运行各技能 scripts/ 下的 unittest discover（纯本地；需该技能依赖已安装）：
   有脚本的技能必须有覆盖它的 test_*.py 且至少 1 个非跳过测试通过（未收集到测试、全部被
   跳过都算失败）；纯文档技能（无脚本、无测试）免测。
+  --skip-tests NAME（可重复）显式跳过该技能的单测，只用于依赖本机外部仓库、CI runner 上
+  无法运行的契约测试（如 smilei-reconnection-postprocess 需要本机 Files/Python 仓库）；
+  只跳过单测，结构校验照常。本地 --tests 不要加它。
 
 退出码: 全部通过 0，否则 1；warning 不算失败。仅用标准库；frontmatter 只解析上述 YAML 子集。
 """
@@ -443,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     ap.add_argument("--tests", action="store_true",
                     help="额外运行各技能 scripts/ 下的单测（纯文档技能免测）")
+    ap.add_argument("--skip-tests", action="append", default=[], metavar="SKILL",
+                    help="跳过指定技能的单测（可重复）；用于依赖本机外部仓库、CI 无法运行的契约测试")
     args = ap.parse_args(argv)
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -486,8 +492,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.tests:
         print()
+        skip_tests = set(args.skip_tests)
+        unknown = sorted(skip_tests - {d.name for d in skills})
+        if unknown:
+            print(f"✘ --skip-tests 指定的技能不存在: {', '.join(unknown)}")
+            failures += len(unknown)
         for skill_dir in skills:
             if not (skill_dir / "SKILL.md").is_file():
+                continue
+            if skill_dir.name in skip_tests:
+                print(f"- 单测 {skill_dir.name}: 已跳过（--skip-tests）")
                 continue
             ok, detail = run_tests(skill_dir)
             print(f"{'✔' if ok else '✘'} 单测 {skill_dir.name}: {detail}")
