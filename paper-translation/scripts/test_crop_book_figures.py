@@ -229,6 +229,73 @@ class MainBoxesTest(unittest.TestCase):
         self.assertEqual(captured, {"4.1": "13:312,244,556,320"})
         self.assertIn("产出 1/1", out.getvalue())
 
+    def test_boxes_figno_not_listed_in_figs_is_merged_and_processed(self):
+        captured = {}
+
+        def fake_crop_by_box(figno, spec, *args, **kwargs):
+            captured[figno] = spec
+            return True
+
+        argv = ["crop_book_figures.py", "--pdf", "x.pdf", "--figs", "4.1",
+                "--boxes", "4.1:13:312,244,556,320;4.9:14:100,200,500,300"]
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            argv += ["--out", tmp]
+            with mock.patch.object(crop_book_figures, "find_tool", return_value="dummy"), \
+                    mock.patch.object(crop_book_figures, "parse_words", return_value=[]), \
+                    mock.patch.object(crop_book_figures, "crop_by_box",
+                                      side_effect=fake_crop_by_box), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(out), \
+                    self.assertRaises(SystemExit) as ctx:
+                crop_book_figures.main()
+        text = out.getvalue()
+        self.assertEqual(ctx.exception.code, 0, text)
+        self.assertEqual(captured, {"4.1": "13:312,244,556,320",
+                                    "4.9": "14:100,200,500,300"})
+        self.assertIn("图4.9", text)
+        self.assertIn("一并处理", text)
+        self.assertIn("产出 2/2", text)
+
+    def test_unlisted_boxes_figno_is_validated_and_failures_are_counted(self):
+        captured = {}
+
+        def fake_crop_by_box(figno, spec, *args, **kwargs):
+            captured[figno] = spec
+            return figno != "4.9"
+
+        argv = ["crop_book_figures.py", "--pdf", "x.pdf", "--figs", "4.1",
+                "--boxes", "4.1:13:312,244,556,320;4.9:14:100,200,500,300;bad:14:1,2,3,4"]
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            argv += ["--out", tmp]
+            with mock.patch.object(crop_book_figures, "find_tool", return_value="dummy"), \
+                    mock.patch.object(crop_book_figures, "parse_words", return_value=[]), \
+                    mock.patch.object(crop_book_figures, "crop_by_box",
+                                      side_effect=fake_crop_by_box), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(out), \
+                    self.assertRaises(SystemExit) as ctx:
+                crop_book_figures.main()
+        text = out.getvalue()
+        self.assertEqual(ctx.exception.code, 1, text)
+        self.assertEqual(captured, {"4.1": "13:312,244,556,320",
+                                    "4.9": "14:100,200,500,300"})
+        self.assertIn("图bad: ✘ 图号应形如 4.1", text)
+        self.assertIn("产出 1/3", text)
+        self.assertIn("未产出: ['4.9', 'bad']", text)
+
+    def test_main_rejects_empty_figs_even_with_boxes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--pdf", str(Path(tmp) / "no.pdf"),
+                 "--figs", "", "--out", str(Path(tmp) / "out"),
+                 "--boxes", "4.9:13:100,200,500,300"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("--figs", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
 
 def right_caption_words(y=300.0):
     """右栏图注（Figure 4.2，x0≈312、x1≈556）：用于裁切行为测试。"""

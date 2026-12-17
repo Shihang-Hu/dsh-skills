@@ -254,6 +254,41 @@ class MainTest(unittest.TestCase):
         self.assertNotEqual(miss.returncode, 0)
         self.assertIn("数值键缺失", miss.stdout)
 
+    def test_main_weak_short_numeric_key_warns_but_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = write_doc(tmp)
+            proc = self.run_main("--keys", "1", md)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('⚠ 弱键: "1" 命中', proc.stdout)
+        self.assertIn("过短易假命中", proc.stdout)
+        self.assertIn("全部通过", proc.stdout)
+
+    def test_main_long_key_reports_count_without_weak_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = write_doc(tmp)
+            proc = self.run_main("--keys", "2024", md)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('键 "2024": 命中 1 次', proc.stdout)
+        self.assertNotIn("⚠", proc.stdout)
+
+    def test_main_missing_weak_key_still_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            md = write_doc(tmp)
+            proc = self.run_main("--keys", "99", md)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("数值键缺失: 99", proc.stdout)
+        self.assertIn('⚠ 弱键: "99" 命中 0 次', proc.stdout)
+
+    def test_main_multi_hit_long_key_warns_without_blocking(self):
+        text = GOOD_MD.replace("正文段落。", "正文段落。2024 年 2024 年 2024 年 2024 年。")
+        with tempfile.TemporaryDirectory() as tmp:
+            md = write_doc(tmp, text)
+            proc = self.run_main("--keys", "2024", md)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('键 "2024": 命中 5 次', proc.stdout)
+        self.assertIn('⚠ 多命中: "2024" 命中 5 次，请人工确认', proc.stdout)
+        self.assertNotIn("⚠ 弱键", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

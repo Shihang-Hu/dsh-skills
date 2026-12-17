@@ -2,7 +2,7 @@
 name: paper-translation
 description: 将学术论文、书籍章节或其他文档（多为 PDF）翻译为中文 markdown，涵盖 PDF 文本抽取、页码映射、公式与符号复原、图注与图件裁取、译注规范、术语连续性与独立验证。当用户要求「翻译论文/文献/章节/文档为 markdown」「完成 chN 对应的 markdown」「校正或复核译文」时使用。
 metadata:
-  version: "2.5"
+  version: "2.6"
   updated: "2026-12-17"
 ---
 

@@ -313,8 +313,10 @@ def main():
         page_widths = [pg["width"] for pg in pages]
         bands_all = [bands(pg["words"]) for pg in pages]  # 每页只算一次
         log, failed = [], []
-        for f in sorted(set(override) - set(figs)):
-            log.append(f"图{f}: ! --boxes 给了精确框但 --figs 未列出，未处理")
+        extra = sorted(set(override) - set(figs))
+        for f in extra:
+            log.append(f"图{f}: ! --boxes 给了精确框但 --figs 未列出，已按 --boxes 一并处理")
+        figs = figs + extra
         for f in figs:
             if not re.fullmatch(r"\d+\.\d+", f):
                 log.append(f"图{f}: ✘ 图号应形如 4.1（章号.图号）")

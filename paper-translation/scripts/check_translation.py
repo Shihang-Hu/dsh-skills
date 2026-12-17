@@ -189,11 +189,19 @@ def main():
 
     if keys:
         for k in keys:
-            hit = [f for f, t in texts.items() if k in t]
-            if not hit:
+            hits = sum(t.count(k) for t in texts.values())
+            weak = len(k) < 4 or (k.isdigit() and len(k) <= 2)
+            if hits == 0:
                 print(f"✘ 数值键缺失: {k}")
                 fail += 1
-        print(f"数值键抽查: {len(keys)} 项（缺失即失败）")
+            else:
+                print(f'  键 "{k}": 命中 {hits} 次')
+            if weak:
+                note = "；多命中，请人工确认" if hits > 3 else ""
+                print(f'⚠ 弱键: "{k}" 命中 {hits} 次，过短易假命中（请换更长、更具体的取值）{note}')
+            elif hits > 3:
+                print(f'⚠ 多命中: "{k}" 命中 {hits} 次，请人工确认')
+        print(f"数值键抽查: {len(keys)} 项（缺失即失败；弱键仅警告，不阻断）")
 
     print(f"\n结论: {'全部通过' if fail == 0 else f'{fail} 项未通过'}")
     sys.exit(0 if fail == 0 else 1)
