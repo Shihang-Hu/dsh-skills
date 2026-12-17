@@ -2,7 +2,7 @@
 name: smilei-reconnection-postprocess
 description: Smilei 2D 磁场重联数据后处理与作图：先读 namelist 核对常数/物种/矩/网格，复用本地 Python 仓库的读帧、x–z 图、重联率与 rainbow2 风格，可在任务目录写驱动；同脚本直出 PDF+PNG，交付 HANDOVER。当用户要求「画/后处理 Smilei 重联 2D 图、重联率曲线」「换帧/换量/改范围」「新增重联物理量」或提到 D:/Data 下的 Fields0.h5、ParticleBinning 时使用。
 metadata:
-  version: "1.7"
+  version: "1.8"
   updated: "2026-12-17"
 ---
 

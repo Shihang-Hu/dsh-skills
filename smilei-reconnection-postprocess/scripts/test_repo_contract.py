@@ -1,136 +1,80 @@
-"""Contract tests for the local Python repo interfaces this skill relies on.
+"""Contract tests for local Python repo interfaces used by this skill.
 
-The tests only inspect signatures and source code; they never construct
-Smilei2D or read simulation data. On machines without the repository the
-whole test class is skipped.
+Only interface shape is checked: call signatures and the strBar label convention.
+Smilei2D is never constructed and no data is read; without the repository the class is skipped.
 """
 
-import ast
-import inspect
-import os
-import re
-import sys
-import unittest
+import ast, inspect, os, re, sys, unittest
 from pathlib import Path
 
 REPO = Path(os.environ.get("SMILEI_REPO") or r"C:\Users\shiha\Documents\Files\Python")
 
-
 def _repo_module(name):
-    """Import a module from the repository's utils directory."""
-    utils_dir = str(REPO / "utils")
-    if utils_dir not in sys.path:
-        sys.path.insert(0, utils_dir)
+    """Import a module from the repository's utils or scripts directory."""
+    for sub in ("utils", "scripts"):
+        if str(REPO / sub) not in sys.path:
+            sys.path.insert(0, str(REPO / sub))
     return __import__(name)
-
 
 @unittest.skipUnless((REPO / "utils" / "smilei.py").is_file(), "Python repo not found")
 class RepoContractTest(unittest.TestCase):
-    def test_utils_helpers(self):
-        utils_dir = str(REPO / "utils")
-        sys.path.insert(0, utils_dir)
-        import utils
-
-        expected = {
-            "set_colormap": ["filename"],
-            "label_adjust": [
-                "ax", "xMin", "xMax", "yMin", "yMax", "xNum", "yNum",
-                "ticksSize", "xLabel", "xLabelSize", "yLabel", "yLabelSize",
-            ],
-            "colorbar_adjust": [
-                "ax", "pcm", "loc", "size", "pad", "strBar", "strSize",
-                "ticks", "ticksSize",
-            ],
-            "set_twinx": ["ax", "color"],
-            "imgaussfilt": ["value", "sigma"],
+    def test_utils_helpers_callable(self):
+        utils = _repo_module("utils")
+        calls = {  # representative driver calls; only these call shapes must bind
+            "set_colormap": (("rainbow2",), {}),
+            "label_adjust": ((object(), 0, 1, 0, 1), dict(xNum=5, yNum=5, ticksSize=26,
+                xLabel="", xLabelSize=30, yLabel="", yLabelSize=30)),
+            "colorbar_adjust": ((object(), object()), dict(loc="right", size=0.3, pad=0.1,
+                strBar="", strSize=30, ticks=[0, 1], ticksSize=26)),
+            "set_twinx": ((object(),), {}),
+            "imgaussfilt": (([0.0],), {}),
         }
-        for name, params in expected.items():
+        for name, (args, kwargs) in calls.items():
             with self.subTest(helper=name):
-                sig = inspect.signature(getattr(utils, name))
-                self.assertEqual(list(sig.parameters), params)
+                fn = getattr(utils, name, None)
+                self.assertTrue(callable(fn), f"utils.{name} missing or not callable")
+                inspect.signature(fn).bind(*args, **kwargs)
+
+    def test_smilei2d_and_constant_contract(self):
+        smilei = _repo_module("smilei")
+        inspect.signature(smilei.Smilei2D.__init__).bind(
+            object(), index=200, fileDir=".", cacheDir=".", useCache=False, moments=False)
+        self.assertTrue(hasattr(smilei.Smilei2D, "iterations"), "Smilei2D.iterations missing")
+        constant = _repo_module("constant")
+        missing = [n for n in ("idCase", "fileDir", "cacheDir", "di", "wci", "B0", "E0",
+                               "MOMENTS", "ElectronName", "IonName", "fields") if not hasattr(constant, n)]
+        self.assertEqual(missing, [], f"constant missing: {missing}")
+
+    def test_rate_contract(self):
+        fn = getattr(_repo_module("rate"), "reconnection_rate", None)
+        self.assertTrue(callable(fn), "reconnection_rate missing or not callable")
+        sig = inspect.signature(fn)
+        sig.bind([])  # frames are passed positionally by the driver
+        self.assertIn("point", sig.parameters)
+        self.assertIsNone(sig.parameters["point"].default, "point default must be None")
 
     def test_recon2d_cases_label_convention(self):
-        source = (REPO / "scripts" / "Recon2D.py").read_text(encoding="utf-8")
-        tree = ast.parse(source, filename="Recon2D.py")
-        match_node = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "get_reconnection_data":
-                for stmt in node.body:
-                    if (isinstance(stmt, ast.Match) and isinstance(stmt.subject, ast.Name)
-                            and stmt.subject.id == "quantity"):
-                        match_node = stmt
-                        break
-                break
-        self.assertIsNotNone(match_node, "match quantity: not found in get_reconnection_data")
-        self.assertTrue(match_node.cases, "get_reconnection_data has no case branches")
-
+        tree = ast.parse((REPO / "scripts" / "Recon2D.py").read_text(encoding="utf-8"))
+        func = next((n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
+                     and n.name == "get_reconnection_data"), None)
+        self.assertIsNotNone(func, "get_reconnection_data not found")
+        node = next((s for s in func.body if isinstance(s, ast.Match)
+                     and isinstance(s.subject, ast.Name) and s.subject.id == "quantity"), None)
+        self.assertIsNotNone(node, "match quantity: not found in get_reconnection_data")
+        self.assertTrue(node.cases, "get_reconnection_data has no case branches")
         label = re.compile(r"\\\(.+\\\)", re.S)
-        for case in match_node.cases:
+        for case in node.cases:
             pattern = case.pattern
-            if (isinstance(pattern, ast.MatchValue)
-                    and isinstance(pattern.value, ast.Constant)
-                    and isinstance(pattern.value.value, str)):
-                name = pattern.value.value
-            elif isinstance(pattern, ast.MatchAs) and pattern.pattern is None:
+            if isinstance(pattern, ast.MatchAs) and pattern.pattern is None:
                 continue  # `case _:` is a fallback, never a labelled quantity
-            else:
-                name = ast.unparse(pattern)
+            name = (pattern.value.value if isinstance(pattern, ast.MatchValue)
+                    and isinstance(pattern.value, ast.Constant) and isinstance(pattern.value.value, str)
+                    else ast.unparse(pattern))
             with self.subTest(quantity=name):
-                str_bars = []
-                for stmt in ast.walk(case):
-                    if (isinstance(stmt, ast.Assign)
-                            and any(isinstance(target, ast.Name) and target.id == "strBar"
-                                    for target in stmt.targets)):
-                        str_bars.append(stmt.value)
+                str_bars = [s.value for s in ast.walk(case) if isinstance(s, ast.Assign)
+                            and any(isinstance(t, ast.Name) and t.id == "strBar" for t in s.targets)]
                 self.assertEqual(len(str_bars), 1, f"{name}: 应恰好给 strBar 赋值一次")
-                value = str_bars[0]
-                self.assertIsInstance(
-                    value, ast.Constant,
-                    f"{name}: strBar 应为 r\"\\(...\\)\" 形式的字符串常量",
-                )
-                self.assertIsInstance(value.value, str)
-                self.assertIsNotNone(
-                    label.fullmatch(value.value),
-                    f"{name}: strBar 应以 \\( 开头、\\) 结尾，实际为 {value.value!r}",
-                )
-
-    def test_rate_signature(self):
-        source = (REPO / "scripts" / "rate.py").read_text(encoding="utf-8")
-        tree = ast.parse(source, filename="rate.py")
-        func = None
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef) and node.name == "reconnection_rate":
-                func = node
-                break
-        self.assertIsNotNone(func, "reconnection_rate not found")
-        positional = func.args.posonlyargs + func.args.args
-        names = [a.arg for a in positional] + [a.arg for a in func.args.kwonlyargs]
-        self.assertEqual(names, ["frames", "point"])
-        defaults = [None] * (len(positional) - len(func.args.defaults)) + list(func.args.defaults)
-        default = defaults[names.index("point")]
-        self.assertIsInstance(default, ast.Constant)
-        self.assertIsNone(default.value)
-
-    def test_rate_default_node_and_psi_contour(self):
-        rate = (REPO / "scripts" / "rate.py").read_text(encoding="utf-8")
-        self.assertIn("point = frame.nx // 2, frame.ny // 2", rate)
-        recon = (REPO / "scripts" / "Recon2D.py").read_text(encoding="utf-8")
-        self.assertRegex(recon, r"contour\(\s*data\.xN\s*,\s*data\.yN\s*,\s*data\.Psi\b")
-
-    def test_smilei2d_init(self):
-        smilei = _repo_module("smilei")
-        sig = inspect.signature(smilei.Smilei2D.__init__)
-        required = ["self", "index", "fileDir", "cacheDir", "useCache", "moments"]
-        self.assertTrue(set(required).issubset(sig.parameters), list(sig.parameters))
-        self.assertIsInstance(smilei.Smilei2D.__dict__.get("iterations"), staticmethod)
-
-    def test_constant_names(self):
-        constant = _repo_module("constant")
-        for name in ["idCase", "fileDir", "cacheDir", "di", "wci", "B0", "E0",
-                     "MOMENTS", "ElectronName", "IonName", "fields"]:
-            with self.subTest(name=name):
-                self.assertTrue(hasattr(constant, name), name)
-
-
-if __name__ == "__main__":
-    unittest.main()
+                self.assertIsInstance(getattr(str_bars[0], "value", None), str,
+                                      f"{name}: strBar 应为 \\(...\\) 字符串常量")
+                self.assertIsNotNone(label.fullmatch(str_bars[0].value),
+                                     f"{name}: strBar 应为 \\(...\\) 形式，实际为 {str_bars[0].value!r}")

@@ -19,4 +19,6 @@
 
 ## 契约测试的检查范围
 
-`scripts/test_repo_contract.py` 用 `ast` 检查：**除 `case _:` 兜底外，每个 `case` 恰好给 `strBar` 赋一次值**，且值为 `\(...\)` 形式的字符串常量（约定写 `r"..."`；`ast` 只看值、看不出 raw 前缀）。测试还检查外部仓库函数签名、`rate.py`/`Recon2D.py` 源码字面量、`Smilei2D` 参数与常数名等接口契约。
+`scripts/test_repo_contract.py` 用 `ast` 检查：**除 `case _:` 兜底外，每个 `case` 恰好给 `strBar` 赋一次值**，且值为 `\(...\)` 形式的字符串常量（约定写 `r"..."`；`ast` 只看值、看不出 raw 前缀）。
+
+接口部分只检查存在与可调用性，不锁定实现：`utils` 的 5 个绘图辅助函数存在，且能绑定驱动现有的调用方式（`set_colormap("rainbow2")`、`label_adjust`/`colorbar_adjust` 的关键字、`set_twinx(ax)`、`imgaussfilt(value)`；允许新增可选参数、`**kwargs`、位置参数改名）；`Smilei2D(...)` 能绑定带 `index`、`fileDir`、`cacheDir`、`useCache`、`moments` 的构造调用，`Smilei2D.iterations` 与 `constant` 的 11 个必要属性存在；`reconnection_rate` 可用位置参数调用且 `point` 默认 `None`。不检查源码字面量、完整参数名/顺序或 `staticmethod` 写法；运行方式与跳过条件见 `references/testing.md`。
