@@ -172,7 +172,7 @@ def anchor_bottom(W, words, sy, wx, token):
 def main():
     reconfigure(sys.stdout)
     reconfigure(sys.stderr)
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pdf", required=True)
     ap.add_argument("--out", default="figures")
     ap.add_argument("--dpi", type=positive_int, default=200, help="渲染 dpi（正整数，默认 200）")

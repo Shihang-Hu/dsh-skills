@@ -281,7 +281,7 @@ def main():
             stream.reconfigure(encoding="utf-8", errors="replace")
         except Exception:  # noqa: BLE001
             pass
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--pdf", required=True)
     ap.add_argument("--figs", required=True, help="逗号分隔图号，如 4.1,4.2")
     ap.add_argument("--out", default="figures")

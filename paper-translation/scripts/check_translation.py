@@ -162,7 +162,7 @@ def check_file(path):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="+")
     ap.add_argument("--keys", default="", help="逗号分隔的数值/关键值抽查键（须取自本文档源文；只支持单篇）")
     a = ap.parse_args()
