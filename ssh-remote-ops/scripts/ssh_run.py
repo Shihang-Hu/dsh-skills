@@ -1,25 +1,9 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""ssh-remote-ops 执行器：主机清单、认证探测、非交互远端执行。
+"""ssh-remote-ops 执行器：列主机别名、只读认证探测、以新建连接非交互执行远端命令。
 
-主通道是侧边栏常驻会话（keepalive_ssh.py，见 SKILL.md §2，始终优先）；本脚本的 run 每次
-新建连接，只在终端走不通或本就需要独立连接 / 自动化时作为备用通道使用（SKILL.md §4）。
-密码/二次验证主机按 SKILL.md 的 Track B 走常驻会话（GUI askpass）。
-只用标准库，用系统自带的 OpenSSH 客户端即可运行（Windows / macOS / Linux 均有）。
-
-用法:
-  python ssh_run.py hosts
-  python ssh_run.py check HOST [--connect-timeout 6]
-  python ssh_run.py run HOST [选项] -- 远端命令 [参数 ...]
-
-run 示例:
-  python ssh_run.py run gpu01 -- bash -lc 'hostname; nvidia-smi -L'
-  python ssh_run.py run myserver --log .tmp/job/ssh.log --timeout 60 -- ls -l ~
-  python ssh_run.py run myserver --dry-run -- echo 'a b' '$HOME'
-
-退出码: 远端命令的退出码（远端自身返回 124 时也原样返回）；124 表示本地超时
-（远端进程可能仍在运行，只有本地超时才打印超时提示）；255 表示 SSH 自身失败
-（连接/认证/主机密钥），此时看 [ssh] 提示；2 表示本地错误（参数非法、ssh 未找到等）。
+只用标准库和系统 OpenSSH。常驻会话是主通道（keepalive_ssh.py）；run 是备用通道。
+用法与退出码见 --help。
 """
 
 from __future__ import annotations
@@ -440,25 +424,52 @@ def positive_float(value: str) -> float:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="SSH 非交互执行器（仅密钥认证主机）",
+        description="SSH 非交互执行器：hosts / check / run；run 每次新建连接，"
+                    "是常驻会话的备用通道（仅密钥认证主机）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
+        epilog=(
+            "退出码: hosts 0（本地错误 2）；check 见 ssh_run.py check --help；"
+            "run 见 ssh_run.py run --help。\n\n"
+            "示例:\n"
+            "  python ssh_run.py hosts\n"
+            "  python ssh_run.py check <别名> --connect-timeout 10\n"
+            "  python ssh_run.py run <别名> --log .tmp/job/ssh.log -- bash -lc 'hostname; nvidia-smi -L'"
+        ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("hosts", help="列出 ~/.ssh/config 中的 Host 别名")
+    sub.add_parser(
+        "hosts", help="列出 ~/.ssh/config 中的 Host 别名",
+        description="列出 ~/.ssh/config 中的 Host 别名（不跟进 Include，忽略通配符与 ! 否定项）。")
 
-    check = sub.add_parser("check", help="探测主机认证方式（只读）")
+    check = sub.add_parser(
+        "check", help="探测主机认证方式（只读）",
+        description="只读探测：输出一行 JSON 与结论；key_ok 退出 0，其它状态退出 1（探测结果，"
+                    "不是脚本异常），本地错误退出 2。只有 timeout 可能是故障窗口，"
+                    "其它状态立即停手（见 SKILL.md §8）。")
     check.add_argument("host")
     check.add_argument("--connect-timeout", type=non_negative_int, default=6,
-                       help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 6")
+                       help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 6；本地总超时再加 20 s")
 
     run = sub.add_parser(
-        "run", help="在远端执行一条命令（新建连接，不能复用常驻会话；备用通道，终端走不通才用）")
+        "run", help="在远端执行一条命令（新建连接，不能复用常驻会话；备用通道，终端走不通才用）",
+        description="每次新建连接（默认不申请 TTY，仅密钥主机）；远端命令写在 -- 后作为 argv，"
+                    "脚本用 shlex.join 转义，本地不用手写嵌套引号。host 不能以 - 开头。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "退出码: 远端命令退出码原样传出；124 = 本地超时（远端进程可能仍在运行；远端自身返回 124 "
+            "也原样传出但不打印本地超时提示）；255 = ssh 自身失败（附中文提示）；"
+            "2 = 本地错误（参数非法、ssh 未找到、--stdin-file 读不到）。\n\n"
+            "示例:\n"
+            "  python ssh_run.py run <别名> --log .tmp/job/ssh.log -- bash -lc 'hostname; nvidia-smi -L'\n"
+            "  python ssh_run.py run <别名> --timeout 60 -- bash -lc 'cd ~/dsh-work/proj && make -j8'\n"
+            "  python ssh_run.py run <别名> --dry-run -- ls -l ~"
+        ),
+    )
     run.add_argument("host")
-    run.add_argument("--log", default=None, help="把完整 stdout/stderr 写到该路径")
+    run.add_argument("--log", default=None, help="把完整 stdout/stderr + exit / 耗时写到该路径")
     run.add_argument("--timeout", type=positive_float, default=None,
-                     help="本地超时秒数（有限正数；本地超时退出码 124；远端进程可能仍在运行）")
+                     help="本地超时秒数（有限正数，默认不设）；本地超时退出码 124，远端进程可能仍在运行")
     run.add_argument("--tail", type=positive_int, default=120,
                      help="最多打印最后 N 行（正整数），默认 120；--full 时忽略")
     run.add_argument("--full", action="store_true", help="打印全部输出（覆盖 --tail 截断）")
@@ -468,9 +479,9 @@ def build_parser() -> argparse.ArgumentParser:
     stdin_group.add_argument("--stdin-file", default=None,
                              help="把本地文件作为远端命令的 stdin")
     stdin_group.add_argument("--stdin", action="store_true",
-                             help="继承本地 stdin（谨慎：可能阻塞）")
+                             help="继承本地 stdin（谨慎：可能阻塞）；与 --stdin-file 互斥")
     run.add_argument("--connect-timeout", type=non_negative_int, default=10,
-                     help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 10")
+                     help="连接超时秒数（非负整数，0=OpenSSH 默认），默认 10（check 默认 6）")
     run.add_argument("--dry-run", action="store_true", help="只打印将要执行的 ssh 命令行")
     run.add_argument("remote", nargs="*",
                      help="远端命令与参数（推荐写在 -- 之后；旧式直接列出的写法仍接受）")

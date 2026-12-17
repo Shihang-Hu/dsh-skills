@@ -1,45 +1,9 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""侧边栏常驻 SSH 会话：主通道，断线自动重连（失败退避）；可选等健康窗口 / GUI 认证。
+"""侧边栏常驻 SSH 会话（远端命令主通道）：断线自动重连并退避，可选健康窗口或 GUI 口令认证。
 
-在 DSH 侧边栏终端里运行本脚本，保持一条长连 `ssh -t`：远端按安装情况选
-tmux / screen / 普通登录 shell（有 tmux/screen 时本地断线不丢远端工作），
-本地连接断开后自动重连，直到用户 Ctrl+C 或关闭终端。
-
-这是该主机远端命令的主通道（SKILL.md §2，始终优先）：命令都发进这个会话，包括单条
-命令；会话被用户接管时另开一个（换 --session 名，SKILL.md §2.4），终端确实走不通才走
-`ssh_run.py run`（SKILL.md §4）。连续连接失败时按指数退避（默认 10 s 起，上限 120 s，
-避免反复重试打爆服务器）。
-
-两种认证分支：
-  1) Track A 密钥主机（SKILL.md §2）：默认用法；
-  2) Track B 密码 + 二次验证主机（SKILL.md §3）：加 --askpass，认证走本机 GUI 口令助手
-     （Windows 用 askpass.exe，macOS / Linux 用 askpass.sh 或系统自带的 askpass）。助手依次取
-     --askpass-helper、环境变量 SSH_ASKPASS、askpass_setup.py 安装的那个、系统自带的 askpass；
-     前两个指向不存在的程序时直接报错，不换别的助手。
-
---wait-healthy 用于"新连接会被服务端间歇挂起"的主机（LOCAL_HOSTS.md 记有此类故障，SKILL.md
-§2.3）：每次连接前先用 ssh_run.py check 等到健康窗口，等待时状态行带出 check 的 status。
-只有 status=timeout 可能是故障窗口、才退避重试；其它状态（hostkey、publickey_rejected、
-needs_interactive、missing_identity、dns、network、unknown 等）立即停止并退出 1，按
-SKILL.md §1 表处理。它依赖密钥探测，不能与 --askpass 同用。
-
-Ctrl+C（SIGINT）会同时送到 ssh 和本脚本：已连接时 ssh 只把它转发给远端并继续运行，
-本脚本照旧等 ssh 退出；ssh 在 CTRL_C_GRACE_SECONDS 内退出、或中断发生在连接 / 等健康窗口 /
-倒计时期间，才视为用户要停掉本脚本（退出码 130）。
-
-只用标准库，Windows / macOS / Linux 同一套：侧边栏是什么 shell（PowerShell、zsh、bash）都直接
-`python keepalive_ssh.py ...` 调用（macOS / Linux 上解释器通常叫 python3），不依赖 PowerShell。
-
-用法:
-  python keepalive_ssh.py <别名>                    # Track A
-  python keepalive_ssh.py <别名> --wait-healthy     # 已知新连接间歇阻塞（SKILL.md §2.3）
-  python keepalive_ssh.py <别名> --askpass [--askpass-helper 助手]   # Track B（SKILL.md §3）
-  python keepalive_ssh.py <别名> --dry-run          # 只打印 ssh 命令，不连接
-
-退出码: 0 仅 --dry-run 正常结束；1 = --wait-healthy 的 check 返回 timeout 以外的状态后停止；
-2 = 本地错误（参数非法 / 冲突、ssh 未找到、--askpass 找不到口令助手）；
-130 = 用户 Ctrl+C 停止；255 = --askpass 连续快速失败达 --max-auth-failures。
+只用标准库。用法与退出码见 --help；操作规则见 SKILL.md §2，平台与机制说明见技能目录的
+references/platform.md。
 """
 from __future__ import annotations
 
@@ -329,33 +293,42 @@ def build_ssh_argv(ssh: str, host: str, session: str, *, askpass: bool) -> list[
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="侧边栏常驻 SSH 会话：断线自动重连（失败退避）；可选等健康窗口 / GUI 认证",
+        description="侧边栏常驻 SSH 会话（远端命令主通道）：断线自动重连并退避，可选健康窗口或 GUI 口令认证",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
+        epilog=(
+            "退出码: 0 仅 --dry-run；1 --wait-healthy 的 check 返回非 timeout 状态；"
+            "2 本地错误（参数非法 / 冲突、ssh 未找到、找不到口令助手）；"
+            "130 用户 Ctrl+C；255 --askpass 连续快速失败达阈值。\n\n"
+            "示例:\n"
+            "  python keepalive_ssh.py <别名>\n"
+            "  python keepalive_ssh.py <别名> --wait-healthy\n"
+            "  python keepalive_ssh.py <别名> --askpass [--askpass-helper 路径]"
+        ),
     )
     parser.add_argument("host", metavar="别名", type=host_name,
                         help="~/.ssh/config 中的别名或主机名；不能以 - 开头")
     parser.add_argument("--session", type=session_name, default="dsh",
-                        help="远端 tmux/screen 会话名，默认 dsh；与被接管的终端并行另开时必须换名"
-                             "（tmux new -A / screen -xRR 遇同名会挂进同一个远端会话）")
+                        help="远端 tmux/screen 会话名，默认 dsh；与被接管的终端并行另开时必须换名，"
+                             "否则 tmux new -A / screen -xRR 会挂进同一个远端会话")
     parser.add_argument("--askpass", action="store_true",
-                        help="GUI 认证（密码 / 二次验证主机）：设置 SSH_ASKPASS 与"
-                             " SSH_ASKPASS_REQUIRE=force，认证后终端仍归 agent 控制")
+                        help="GUI 认证（密码 / 二次验证主机）：设 SSH_ASKPASS 与"
+                             " SSH_ASKPASS_REQUIRE=force 调口令助手，认证后终端仍归 agent 控制；"
+                             "与 --wait-healthy 互斥")
     parser.add_argument("--askpass-helper", metavar="路径", default=None,
-                        help="仅 --askpass：口令助手程序的路径；默认依次找环境变量 SSH_ASKPASS、"
-                             "askpass_setup.py 安装的助手、系统自带的 askpass（macOS / Linux）")
+                        help="仅随 --askpass 使用（单独给出会被拒绝）；点名的程序不存在时直接退出 2，"
+                             "不换别的助手。默认依次找 SSH_ASKPASS 环境变量、askpass_setup.py 安装的助手、"
+                             "系统自带的 askpass（macOS / Linux）")
     parser.add_argument("--wait-healthy", action="store_true",
-                        help="连接前循环 ssh_run.py check 直到主机可建立新会话；只用于已知会间歇"
-                             "阻塞新连接的主机，不能与 --askpass 同用；check 状态不是 timeout"
-                             "时立即停止（退出码 1）")
+                        help="先用 ssh_run.py check 等到主机可建立新会话（只用于已知会间歇阻塞新连接的主机）；"
+                             "与 --askpass 互斥；只有 status=timeout 会退避重试，其它状态立即停止（退出码 1）")
     parser.add_argument("--dry-run", action="store_true", help="只打印将执行的 ssh 命令，不连接")
     parser.add_argument("--check-timeout", type=bounded_int(1, 300), default=8,
-                        help="--wait-healthy 时 check 的连接超时秒数，默认 8（check 本地总超时 = 该值 + 20 s）")
+                        help="--wait-healthy 时 check 的连接超时秒数，默认 8（本地总超时再加 20 s）")
     parser.add_argument("--retry-seconds", type=bounded_int(1, 3600), default=10,
-                        help="断开 / 失败后的基础重试间隔秒数，连续失败按 2 倍指数退避（上限 max(120, 本值)），"
-                             "默认 10；--wait-healthy 的探测间隔也从此值起退避")
+                        help="断开 / 失败后的基础重试间隔秒数，默认 10；连续失败按 2 倍指数退避"
+                             "（上限 max(120, 本值)），--wait-healthy 的探测间隔也从该值起退避")
     parser.add_argument("--max-auth-failures", type=bounded_int(0, 100), default=3,
-                        help="仅 --askpass：连续快速失败达此次数后停止脚本（退出码 255）并打印重跑命令，"
+                        help="仅 --askpass：连续快速失败达此次数即停（退出码 255）并打印重跑命令，"
                              "默认 3，0 = 不限。快速失败 = ssh 以 255 退出且本次连接存活不足 5 分钟")
     return parser
 
