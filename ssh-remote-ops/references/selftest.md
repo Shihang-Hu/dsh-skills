@@ -1,12 +1,12 @@
 # 脚本自测（ssh-remote-ops 参考资料）
 
-改脚本后在技能目录运行，纯本地、不建立连接，Windows / macOS / Linux 都能跑：
+修改脚本后，在技能目录中运行以下命令。测试仅在本地执行，不建立连接，适用于 Windows / macOS / Linux：
 
 ```sh
 python -m unittest discover -s "$S" -p "test_*.py"
 python "$S/keepalive_ssh.py" testhost --dry-run
 ```
 
-- 重连与退避用假 ssh / 假等待，不等真实间隔。
-- 口令助手脚本用伪造的 `osascript` / `zenity` 等测，不弹窗；Windows 优先用 Git for Windows 自带的 bash（PATH 上的 `bash.exe` 若是 WSL 启动器则跳过它），找不到可用的 `sh` / `bash` 就自动跳过这组。
-- 单测不读 `LOCAL_HOSTS.md`、不连任何主机、不碰 `~/.ssh/config`。
+- 重连与退避测试使用模拟的 ssh 与等待逻辑，不等待实际重试间隔。
+- 口令助手脚本使用伪造的 `osascript` / `zenity` 等进行测试，不会弹出窗口。Windows 优先使用 Git for Windows 自带的 bash；若 PATH 中的 `bash.exe` 是 WSL 启动器则跳过该候选。未找到可用的 `sh` / `bash` 时，自动跳过该组测试。
+- 单元测试不读取 `LOCAL_HOSTS.md`，不连接任何主机，既不读取也不修改 `~/.ssh/config`。

@@ -1,6 +1,6 @@
 # 派遣 prompt 原则的来源
 
-从 `references/prompt-template.md` §1 移出的研究出处与原审计摘要，供审计/信任时查阅，不参与日常 prompt 组装。以下 URL 均为原审计实际 `web_fetch` 成功（HTTP 200）的页面；要点以抓取到的正文为准，`web_search` 摘要只用于找链接。
+从 `references/prompt-template.md` §1 移出的研究出处与原审计摘要，供审计或信任评估时查阅，不参与日常 prompt 组装。以下 URL 均为原审计实际 `web_fetch` 成功（HTTP 200）的页面；要点以抓取到的正文为准，`web_search` 摘要仅用于查找链接。
 
 - https://code.claude.com/docs/en/sub-agents — Claude Code Docs《Create and use specialized AI subagents in Claude Code…》：非 fork 子智能体从隔离的上下文窗口开始，看不到对话历史、已用技能与已读文件；description 决定何时委派且应简短；fork 继承父对话。（原文陈述）
 - https://code.claude.com/docs/en/best-practices — Claude Code Docs《Best practices for Claude Code》：prompt 要具体（点名文件、描述症状、说清修复标准）；要求提供命令与输出作为证据；审查子智能体对照 SPEC 且跳过风格问题；子智能体适合并行、隔离噪声与独立复核，但会额外消耗 token。（原文陈述）
