@@ -356,6 +356,42 @@ class ApplyRenderValidationTest(unittest.TestCase):
         self.assertIn("BBT 不可用", "；".join(log["render_skipped"]["K1"]))
         self.assertIn("BBT 渲染校验未完成", text)
 
+    def test_zero_exit_with_render_skipped_prints_unverified_notice(self):
+        rc, text, log, _state, _writes = self._run_apply(
+            self._proposal(fields={"title": "New Title"}), export_csl={})
+        self.assertEqual(rc, 0)
+        self.assertTrue(log["render_skipped"])
+        self.assertIn("本次退出码 0", text)
+        self.assertIn("不得视为已校验", text)
+
+    def test_nonzero_exit_with_render_skipped_omits_zero_exit_notice(self):
+        creators = [{"creatorType": "author", "firstName": "Ning bo", "lastName": "Kang"}]
+        rc, text, _log, _state, _writes = self._run_apply(
+            self._proposal(creators=creators), export_csl={})
+        self.assertEqual(rc, 1)
+        self.assertNotIn("本次退出码 0", text)
+
+    def test_missing_evidence_warns_even_with_notes_without_blocking(self):
+        for value in (None, []):
+            with self.subTest(evidence=value):
+                proposal = self._proposal(fields={"title": "New Title"}, notes="只有说明，没有可核对来源")
+                if value is None:
+                    proposal.pop("evidence", None)
+                else:
+                    proposal["evidence"] = value
+                rc, text, log, state, writes = self._run_apply(proposal, export_csl={})
+                self.assertEqual(rc, 0)
+                self.assertEqual(writes, ["K1"])
+                self.assertIn("无来源可追溯", text)
+                self.assertIn("无来源可追溯", "；".join(log["items"][0]["warnings"]))
+                self.assertEqual(state["data"]["title"], "New Title")
+
+    def test_evidence_present_suppresses_unsourced_warning(self):
+        rc, text, _log, _state, _writes = self._run_apply(
+            self._proposal(fields={"title": "New Title"}), export_csl={})
+        self.assertEqual(rc, 0)
+        self.assertNotIn("无来源可追溯", text)
+
     def test_invalid_creator_type_is_skipped_without_traceback(self):
         bad = [{"creatorType": 5, "firstName": "A", "lastName": "B"}]
         rc, text, log, state, writes = self._run_apply(

@@ -585,8 +585,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 continue
             if not changes:
                 continue
-            if not p.get("evidence") and not p.get("notes"):
-                warnings.append("提案缺少 evidence/notes（无来源可追溯）：按 §0 硬约束应先补证据再写回")
+            if not p.get("evidence"):
+                warnings.append("提案缺少 evidence（无来源可追溯）：按 §0.4 证据优先，应先补可核对来源再写回；仅警告，不阻断")
             diffs.append({"proposal": p, "patch": patch, "changes": changes, "warnings": warnings,
                           "citekey": cur_ck or p.get("citekey", ""), "old": cur.get("data") or {}})
 
@@ -767,6 +767,9 @@ def cmd_apply(args: argparse.Namespace) -> int:
         print(f"\n回写日志（可回滚）→ {log_path}")
         bad = (bool(results["failed"]) or bool(changed_ck) or bool(field_issues)
                or bool(render_issues) or bool(render_blocking))
+        if render_skipped and not bad:
+            print(f"\n⚠ 注意：本次退出码 0，但有 {len(render_skipped)} 条未完成 citekey/渲染校验"
+                  "（见上方 render_skipped），不得视为已校验。")
         return 1 if bad else 0
 
 
@@ -908,54 +911,114 @@ def cmd_revert(args: argparse.Namespace) -> int:
 # ---------- CLI ----------
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="DSH Zotero metadata calibration IO")
+    ap = argparse.ArgumentParser(
+        description="DSH Zotero 元数据校准的确定性 IO：export（快照）→ precheck（取证提示）→ apply（写回）→ revert（回滚）。",
+        epilog=(
+            "示例：\n"
+            "  python zc.py export --out .tmp/zotero-calibrate-20261205-0900\n"
+            "  python zc.py apply --proposals .tmp/.../proposals --run .tmp/... --dry-run\n"
+            "退出码：0 成功或未检出异常（不代表全部校验已覆盖）；1 失败/校验异常；2 参数错误；130 用户中断。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    e = sub.add_parser("export", help="导出结构化快照（只读）")
-    e.add_argument("--out", required=True, help="导出目录（如 .tmp/zotero-calibrate-YYYYMMDD-HHMM）")
-    e.add_argument("--hours", type=int, default=24, help="只导出最近 N 小时新增的条目（默认 24）")
-    e.add_argument("--all", action="store_true", help="全库导出（忽略 --hours）")
-    e.add_argument("--types", default="", help="限定条目类型，逗号分隔（journalArticle,conferencePaper,...）")
-    e.add_argument("--citekeys", default="", help="只导出指定 citekey（逗号分隔）")
-    e.add_argument("--keys", default="", help="只导出指定 Zotero item key（逗号分隔）")
-    e.add_argument("--limit", type=int, default=0, help="最多导出 N 条")
-    e.add_argument("--no-pdf", action="store_true", help="不解析 PDF 附件")
-    e.add_argument("--pdf-text", action="store_true", help=argparse.SUPPRESS)  # 已废弃：PDF 文本默认抽取，保留仅为兼容旧命令
-    e.add_argument("--pdf-pages", type=int, default=2, help="抽取 PDF 前 N 页（默认 2）")
-    e.add_argument("--pdf-chars", type=int, default=6000, help="每篇 PDF 文本上限（默认 6000）")
+    e = sub.add_parser(
+        "export", help="导出结构化快照（只读）",
+        description="导出 Zotero 个人库（users/0）的结构化快照与索引；只读，不修改 Zotero。默认导出最近 24 小时新增。",
+        epilog=(
+            "示例：\n"
+            "  python zc.py export --out .tmp/zotero-calibrate-20261205-0900\n"
+            "  python zc.py export --out .tmp/zotero-calibrate-all --all --types journalArticle --no-pdf\n"
+            "退出码：0 成功；1 读取失败或 Zotero API 访问失败；2 参数错误。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    e.add_argument("--out", required=True, help="导出目录（必填，如 .tmp/zotero-calibrate-YYYYMMDD-HHMM）")
+    e.add_argument("--hours", type=int, default=24,
+                   help="只导出最近 N 小时新增的条目（默认 24，不能为负；与 --types 叠加）")
+    e.add_argument("--all", action="store_true", help="全库导出（忽略 --hours；与 --types 同用则按类型全库导出）")
+    e.add_argument("--types", default="", help="限定条目类型，逗号分隔（如 journalArticle,conferencePaper）；默认不限")
+    e.add_argument("--citekeys", default="",
+                   help="只导出指定 citekey（逗号分隔；需 BBT，不可用时退回条目 citationKey 字段，可能不全）；给定时 --hours 失效")
+    e.add_argument("--keys", default="", help="只导出指定 Zotero item key（逗号分隔）；给定时 --hours 失效")
+    e.add_argument("--limit", type=int, default=0, help="最多导出 N 条（默认 0=不限，不能为负；在类型/时间等过滤后截断）")
+    e.add_argument("--no-pdf", action="store_true", help="不解析 PDF 附件、不抽取首页文本（默认解析）")
+    e.add_argument("--pdf-pages", type=int, default=2, help="抽取 PDF 前 N 页写入 pdf_text（默认 2，须 >=1）")
+    e.add_argument("--pdf-chars", type=int, default=6000, help="每篇 PDF 文本的字符上限（默认 6000，须 >=1）")
     e.set_defaults(func=cmd_export)
 
-    p = sub.add_parser("precheck", help="抓取 Crossref/OpenAlex/arXiv，生成差异提示")
-    p.add_argument("--run", required=True, help="export 的目录")
+    p = sub.add_parser(
+        "precheck", help="抓取 Crossref/OpenAlex/arXiv，生成差异提示",
+        description="抓取 Crossref/OpenAlex/arXiv 原始字段，生成 evidence.json 与确定性差异提示（只指路，不是最终判定）。",
+        epilog=(
+            "示例：\n"
+            "  python zc.py precheck --run .tmp/zotero-calibrate-20261205-0900 --concurrency 4\n"
+            "  python zc.py precheck --run .tmp/zotero-calibrate-20261205-0900 --only Lu2021a --no-arxiv\n"
+            "退出码：0 已完成（个别条目来源未取到数据或预检异常也为 0，见 ✗ 行与 meta.*）；"
+            "1 没有命中条目，或全部条目预检失败（预检异常/非 404 取证失败）；2 参数错误。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--run", required=True, help="export 的目录（必填，读取其中的 snapshot.json）")
     p.add_argument("--out", default="", help="输出目录（默认写到 run 目录）")
-    p.add_argument("--concurrency", type=int, default=4)
-    p.add_argument("--limit", type=int, default=0)
+    p.add_argument("--concurrency", type=int, default=4,
+                   help="并发抓取线程数（默认 4；仅影响速度，不改变结果；小于 1 时按 1 处理）")
+    p.add_argument("--limit", type=int, default=0,
+                   help="只预检快照中的前 N 条（默认 0=不限，不能为负；在 --only 过滤后截断）")
     p.add_argument("--only", default="", help="只预检这些 key/citekey（逗号分隔）")
-    p.add_argument("--no-arxiv", action="store_true")
+    p.add_argument("--no-arxiv", action="store_true", help="不查询 arXiv（默认对能识别 arXiv ID 的条目也查 arXiv）")
     p.set_defaults(func=cmd_precheck)
 
-    a = sub.add_parser("apply", help="写回审核通过的提案（版本锁 + citekey 保护）")
-    a.add_argument("--proposals", required=True, help="提案文件或目录（每个 *.json 是一条或一组提案）")
-    a.add_argument("--run", default="", help="export 的目录（用于 citekey/版本交叉校验）")
-    a.add_argument("--out", default="", help="日志输出目录（默认 run 目录）")
-    a.add_argument("--only", default="", help="只应用这些 key/citekey")
-    a.add_argument("--skip", default="", help="跳过这些 key/citekey")
-    a.add_argument("--min-confidence", default="low", choices=["low", "medium", "high"])
-    a.add_argument("--fields", default="", help="只写这些字段（逗号分隔；creators 用 creators）")
-    a.add_argument("--allow-type-change", action="store_true")
+    a = sub.add_parser(
+        "apply", help="写回审核通过的提案（版本锁 + citekey 保护）",
+        description="按提案写回审核通过的元数据；建议先 --dry-run 预览。写回带版本锁、citekey 保护、写后校验与可回滚日志。",
+        epilog=(
+            "示例：\n"
+            "  python zc.py apply --proposals .tmp/.../proposals --run .tmp/... --dry-run\n"
+            "  python zc.py apply --proposals .tmp/.../proposals --run .tmp/... --yes   # 仅在用户看过 diff 并确认后\n"
+            "退出码：0 未检出异常（BBT 不可用或写后无可用 citekey 时 render_skipped 非空仍可能为 0，不代表已校验）；"
+            "1 有失败条目、citekey 变化、字段/渲染异常，或写回中断/读取失败；2 参数错误；130 用户中断。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    a.add_argument("--proposals", required=True,
+                   help="提案文件或目录（必填；目录读取其中 *.json，每个文件可为单条或一组提案）")
+    a.add_argument("--run", default="",
+                   help="export 的目录（强烈建议给出：用于快照批次/version/citekey 交叉校验；省略时只与 Zotero 当前值比对）")
+    a.add_argument("--out", default="", help="写回日志输出目录（默认 run 目录；无 --run 时为当前目录）")
+    a.add_argument("--only", default="", help="只处理这些 key/citekey（逗号分隔）")
+    a.add_argument("--skip", default="", help="跳过这些 key/citekey（逗号分隔）")
+    a.add_argument("--min-confidence", default="low", choices=["low", "medium", "high"],
+                   help="最低 confidence（low/medium/high，默认 low；低于该值的提案不写回）")
+    a.add_argument("--fields", default="", help="只写这些字段（逗号分隔；作者列表用 creators）；默认不限字段")
+    a.add_argument("--allow-type-change", action="store_true",
+                   help="允许按提案 itemType 修改条目类型（默认忽略并告警；高风险 opt-in，可能影响字段与 BBT 渲染）")
     a.add_argument("--allow-clear", action="store_true",
-                   help="允许提案用 null 显式清空白名单字段（默认忽略空串与 null）")
+                   help="允许提案用 null 显式清空白名单字段（默认忽略 null；空串始终忽略；高风险 opt-in）")
     a.add_argument("--allow-url-change", action="store_true",
-                   help="允许提案修改或清空 url 字段（默认保留用户现有 url：改值/清空均忽略并告警）")
-    a.add_argument("--dry-run", action="store_true", help="只打印将提交的写请求")
-    a.add_argument("--yes", action="store_true", help="不交互确认")
+                   help="允许修改或清空库内已有 url（默认保留用户现值：改值/清空均忽略并告警；清空还需 --allow-clear）")
+    a.add_argument("--dry-run", action="store_true", help="只读预览：打印将提交的写请求，不写入 Zotero（建议每次先跑）")
+    a.add_argument("--yes", action="store_true",
+                   help="跳过交互确认直接写入（仅在用户明确同意后使用；非交互环境必须给）")
     a.set_defaults(func=cmd_apply)
 
-    r = sub.add_parser("revert", help="按 applied-*.json 回滚")
-    r.add_argument("--log", required=True)
-    r.add_argument("--out", default="")
-    r.add_argument("--dry-run", action="store_true")
-    r.add_argument("--yes", action="store_true")
+    r = sub.add_parser(
+        "revert", help="按 applied-*.json 回滚",
+        description="按 applied-*.json 回滚已写入的 Zotero 条目；只还原白名单字段，写回后被改过或字段不符的条目会跳过。",
+        epilog=(
+            "示例：\n"
+            "  python zc.py revert --log .tmp/.../applied-20261205-091500123.json --dry-run\n"
+            "  python zc.py revert --log .tmp/.../applied-20261205-091500123.json --yes   # 仅在用户确认后\n"
+            "退出码：0 回滚成功或无需回滚；1 有失败条目、有跳过且未回滚任何内容、或读取/访问失败；2 参数错误；130 用户中断。"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    r.add_argument("--log", required=True, help="要回滚的 applied-*.json 写回日志（必填）")
+    r.add_argument("--out", default="", help="reverted-*.json 的输出目录（默认写到日志所在目录）")
+    r.add_argument("--dry-run", action="store_true", help="只读预览：打印将提交的回滚写请求，不写入 Zotero（建议先跑）")
+    r.add_argument("--yes", action="store_true",
+                   help="跳过交互确认直接回滚（仅在用户确认后使用；非交互环境必须给）")
     r.set_defaults(func=cmd_revert)
 
     args = ap.parse_args(argv)
