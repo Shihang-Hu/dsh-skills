@@ -19,6 +19,6 @@
 
 ## 契约测试的检查范围
 
-`scripts/test_repo_contract.py` 用 `ast` 检查：**除 `case _:` 默认分支外，每个 `case` 恰好为 `strBar` 赋值一次**，且值为 `\(...\)` 形式的字符串常量（约定使用 `r"..."`；`ast` 仅检查值，无法识别 raw 前缀）。
+`scripts/test_repo_contract.py` 用 `ast` 检查：**除 `case _:` 默认分支外，每个 `case` 恰好为 `strBar` 赋值一次**，且值为 `\(...\)` 形式的字符串常量（约定使用 `r"..."`；`ast` 仅检查值，无法识别 raw 前缀）。接口与样式的检查范围、运行方式及跳过条件见 `references/testing.md`。
 
-接口部分仅检查存在与可调用性，不锁定实现：`utils` 的 5 个绘图辅助函数存在，且可绑定驱动现有的调用方式（`set_colormap("rainbow2")`、`label_adjust`/`colorbar_adjust` 的关键字、`set_twinx(ax)`、`imgaussfilt(value)`；允许新增可选参数、`**kwargs`、位置参数改名）；`Smilei2D(...)` 可绑定带 `index`、`fileDir`、`cacheDir`、`useCache`、`moments` 的构造调用，`Smilei2D.iterations` 与 `constant` 的 11 个必要属性存在；`reconnection_rate` 可用位置参数调用且 `point` 默认 `None`。不检查源码字面量、完整参数名/顺序或 `staticmethod` 写法；运行方式与跳过条件见 `references/testing.md`。
+- 不锁定实现：`utils` 的 5 个绘图辅助函数允许新增可选参数、`**kwargs` 或位置参数改名；`set_colormap` 的调用约定见 `references/style.md`。
