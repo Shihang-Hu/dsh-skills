@@ -30,6 +30,10 @@ ORCID_HEADING_RE = re.compile(r"^ORCID(?![A-Za-z0-9])", re.I)
 # 私有区（PUA）字符与替换字符：PDF 数学字体抽取出错后未复原的典型残渣
 BAD_CHARS = re.compile("[\ue000-\uf8ff\ufffd]")
 CAPTION_RE = re.compile(r"^> \*\*图 (\d+(?:\.\d+)?)\*\*\u3000")
+# 独立成行的纯文本页码；强调格式会触发 markdownlint MD036
+PAGE_MARK_RE = re.compile(r"^\s*[（(]原文 p[^）)\n]+[）)]\s*$")
+# 旧式强调页码行（含斜体外句号变体）
+PAGE_MARK_UNSAFE_RE = re.compile(r"^\s*[*_]+[（(]原文 p[^）)\n]+[）)][。.]?[*_]+[。.]?\s*$")
 
 
 def h2_kind(head):
@@ -66,19 +70,38 @@ def check_file(path):
             labels = " ".join(f"U+{ord(c):04X}" for c in chars)
             issues.append(f"L{i} 未复原符号残留 [{labels}]: {ln.strip()[:50]}")
 
-    # 页码标注：每个 ## 标题（除排除项）到下一 ## 标题间须有（原文 p.；中间隔 ### 不算越界
+    # 页码标注：每个 ## 标题（除豁免项）后 9 行内须有合规的独立纯文本行；隔 ### 不算越界。
+    page_format_reported = set()
     for i, ln in enumerate(lines):
         if ln.startswith("## "):
             head = ln[3:]
             if h2_kind(head) is not None:
                 continue
-            seg = []
+            markers = []
             for j in range(i + 1, min(i + 10, len(lines))):
                 if re.match(r"^#{1,2} ", lines[j]):
                     break
-                seg.append(lines[j])
-            if not any("（原文 p" in s or "(原文 p" in s for s in seg):
+                if "（原文 p" in lines[j] or "(原文 p" in lines[j]:
+                    markers.append((j, lines[j]))
+            if any(PAGE_MARK_RE.match(s) for _, s in markers):
+                continue
+            if markers:
+                j, s = markers[0]
+                page_format_reported.add(j)
+                issues.append(
+                    f"L{j + 1} 页码标注格式不合规（独立成行，纯文本）: "
+                    f"{s.strip()[:50]}"
+                )
+            else:
                 issues.append(f"L{i + 1} ## 标题缺页码标注: {head[:40]}")
+
+    # 豁免标题不强制标注，但残留的旧式强调页码行仍须报错。
+    for j, ln in enumerate(lines):
+        if j not in page_format_reported and PAGE_MARK_UNSAFE_RE.match(ln):
+            issues.append(
+                f"L{j + 1} 页码标注格式不合规（独立成行，纯文本）: "
+                f"{ln.strip()[:50]}"
+            )
 
     # 图注格式 + 图号唯一
     captions = {}

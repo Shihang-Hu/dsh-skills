@@ -29,11 +29,11 @@ GOOD_MD = """# 磁层结构（Magnetospheric Structure）
 **出处：** *J. Geophys. Res.*, 1(2), 3–4, 2024.
 
 ## 摘要（ABSTRACT）
-*（原文 p.1）*
+（原文 p.1）
 本文是摘要。正文提到见译注汇总第 1 条。
 
 ## 1　引言（INTRODUCTION）
-*（原文 pp.1–2）*
+（原文 pp.1–2）
 正文段落。
 
 ![图 1.1](figures/fig1_1.png)
@@ -41,14 +41,14 @@ GOOD_MD = """# 磁层结构（Magnetospheric Structure）
 > **图 1.1**\u3000示例图注。
 
 ## 致谢（ACKNOWLEDGMENTS）
-*（原文 p.2）*
+（原文 p.2）
 
 ## 译注汇总
 1. 第一条译注。
 2. 第二条译注。
 
 ## 术语表
-*（原文 p.2）*
+（原文 p.2）
 
 | 英文 | 中译 |
 |---|---|
@@ -138,15 +138,34 @@ class CheckFileTest(unittest.TestCase):
 
     def test_h2_without_page_annotation_is_reported(self):
         issues, _ = self.check(GOOD_MD.replace(
-            "## 摘要（ABSTRACT）\n*（原文 p.1）*\n", "## 摘要（ABSTRACT）\n"))
+            "## 摘要（ABSTRACT）\n（原文 p.1）\n", "## 摘要（ABSTRACT）\n"))
         self.assertIssue(issues, "缺页码标注")
+
+    def test_page_annotation_must_be_plain_text(self):
+        for variant in ("*（原文 p.1）*", "*（原文 p.1）*。", "**（原文 p.1）**", "`（原文 p.1）`", "（原文 p.1）。"):
+            with self.subTest(variant=variant):
+                issues, _ = self.check(GOOD_MD.replace(
+                    "（原文 p.1）", variant, 1))
+                self.assertIssue(issues, "页码标注格式不合规")
+                self.assertFalse(any("缺页码标注" in x for x in issues), issues)
+
+    def test_page_annotation_accepts_halfwidth_parentheses(self):
+        issues, _ = self.check(GOOD_MD.replace(
+            "（原文 p.1）", "(原文 p.1)", 1))
+        self.assertEqual(issues, [])
+
+    def test_unsafe_page_marker_is_rejected_under_exempt_heading(self):
+        legacy, _ = self.check(GOOD_MD + "\n## ORCID iDs\n*（原文 p.7）*\n")
+        self.assertIssue(legacy, "页码标注格式不合规")
+        canonical, _ = self.check(GOOD_MD + "\n## ORCID iDs\n（原文 p.7）\n")
+        self.assertEqual(canonical, [])
 
     def test_page_annotation_window_is_nine_lines(self):
         # 检查器隐含格式：页码标注须在 ## 标题后 9 行内（第 9 行通过、第 10 行报错）
         def with_filler(n):
             return GOOD_MD.replace(
-                "## 摘要（ABSTRACT）\n*（原文 p.1）*\n",
-                "## 摘要（ABSTRACT）\n" + "填充正文。\n" * n + "*（原文 p.1）*\n")
+                "## 摘要（ABSTRACT）\n（原文 p.1）\n",
+                "## 摘要（ABSTRACT）\n" + "填充正文。\n" * n + "（原文 p.1）\n")
 
         inside, _ = self.check(with_filler(8))
         outside, _ = self.check(with_filler(9))
@@ -187,23 +206,23 @@ class CheckFileTest(unittest.TestCase):
                 self.assertIssue(issues, f"## 标题缺页码标注: {heading}")
                 self.assertFalse(any("收录了参考文献" in x for x in issues), issues)
         issues, _ = self.check(
-            GOOD_MD + "\n## Preferences\n*（原文 p.9）*\n\nPreference learning.\n")
+            GOOD_MD + "\n## Preferences\n（原文 p.9）\n\nPreference learning.\n")
         self.assertEqual(issues, [])
         issues, _ = self.check(
-            GOOD_MD + "\n## 参考文献说明\n*（原文 p.9）*\n\n说明文字。\n")
+            GOOD_MD + "\n## 参考文献说明\n（原文 p.9）\n\n说明文字。\n")
         self.assertEqual(issues, [])
 
     def test_references_heading_with_exclusion_note_is_allowed(self):
-        # 只留标题 + 「不收入」说明（既有译文体例）不算收录
+        # 只留标题 + 「不收入」说明（合规体例）不算收录
         issues, _ = self.check(
             GOOD_MD + "\n## 参考文献（REFERENCES）\n\n"
-            "*（原文 pp.13–14，共 80 条，保留原文不译、不收入本文档。）*\n\n---\n")
+            "> （原文 pp.13–14，共 80 条，保留原文不译、不收入本文档。）\n\n---\n")
         self.assertFalse(any("参考文献" in x for x in issues), issues)
 
     def test_english_references_heading_with_exclusion_note_is_allowed(self):
         issues, _ = self.check(
             GOOD_MD + "\n## REFERENCES\n\n"
-            "*（原文 pp.13–14，共 80 条，不收入本文档。）*\n")
+            "> （原文 pp.13–14，共 80 条，不收入本文档。）\n")
         self.assertEqual(issues, [])
 
     def test_missing_glossary_is_reported(self):
