@@ -1,6 +1,6 @@
 # 译文模板（paper-translation 参考资料）
 
-`SKILL.md §4` 的译文输出骨架；开始翻译前应先阅读，并按此体例填写。校验器强制的格式见 `SKILL.md §9`。
+`SKILL.md` §4 的译文骨架；翻译前阅读并按此填写。校验器强制的格式见 `SKILL.md` §9。
 
 ```markdown
 # 中文标题（English Title）
