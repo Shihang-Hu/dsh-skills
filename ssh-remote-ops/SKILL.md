@@ -34,7 +34,7 @@ S="$HOME/.dsh/skills/ssh-remote-ops/scripts"                   # macOS / Linux
 5. **不擅自改 ssh 配置**：`~/.ssh/config`、`known_hosts`、远端 `authorized_keys` 仅用户明确要求时改。唯一例外：`check`/会话/`run` 首连以 `StrictHostKeyChecking=accept-new` 记录**首次遇到**的主机密钥（不覆盖、不关闭校验；不一致按 §8 停止）。
 6. **输出与失败**：大段输出先把完整内容写入远端日志，再用 `tail`/`grep` 查摘要，避免全量载入上下文；会话内命令以结束标记判完成（§2.2）。连接/认证/主机密钥异常立即停止，按 §8 报告；同一操作失败两次即停止。
 
-先读同目录 `LOCAL_HOSTS.md`（不入库，`.gitignore` 已忽略）：记录各主机 `别名`、`用途`、`认证方式`、`write_root`、`已知故障/备注` 及本机环境（客户端版本、侧栏 shell、口令助手）。不存在时复制 `LOCAL_HOSTS.example.md` 补全；新主机先 `check`（§1）。
+先读同目录 `LOCAL_HOSTS.md`（不入库，`.gitignore` 已忽略）：其中记录 Python 使用规则，以及各主机的 `别名`、认证方式（Track A/B）、`write_root`、Python 环境，并附本机环境（客户端版本、`pwsh` 版本、口令助手）。不存在时复制 `LOCAL_HOSTS.example.md` 补全；新主机先 `check`（§1）。
 
 ## 1. 认证与主机（只读）
 
