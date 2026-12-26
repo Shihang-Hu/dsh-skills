@@ -10,7 +10,6 @@
 - [ssh-remote-ops](ssh-remote-ops/SKILL.md)：SSH 操作远程 Linux（常驻会话、保活、传输与排障）。
 - [zotero-meta-calibrate](zotero-meta-calibrate/SKILL.md)：Zotero 元数据校准、取证提案与版本锁回写。
 - [smilei-reconnection-postprocess](smilei-reconnection-postprocess/SKILL.md)：Smilei 2D 磁场重联后处理与作图。
-- [subagent-dispatch](subagent-dispatch/SKILL.md)：子智能体或 Agent Teams 派遣（路由、prompt 模板、等待与复核）。
 
 ## 使用
 
@@ -22,7 +21,7 @@ git clone git@github.com:Shihang-Hu/dsh-skills.git "$env:USERPROFILE\.dsh\skills
 
 已有其他技能时仅复制所需子目录；用法、约束与排障见各 `SKILL.md`。
 
-DSH 仅扫描根一层：子目录取 `SKILL.md`，根下 `*.md` 同作候选（本 `README.md` 缺 frontmatter，被忽略），不支持递归发现。会话目录仅显示 `name` 与 `description`（`whenToUse`/`metadata` 不参与）；触发条件写入 `description`，折叠空白后按 500 字符截断（`catalogDescriptionMaxLength` 默认值）；`/技能名` 仅对用户消息生效。`SKILL.md` 相对路径以技能目录为基准。`LOCAL_MODELS.md`、`LOCAL_HOSTS.md` 不入库，已在 `.gitignore` 忽略。
+DSH 仅扫描根一层：子目录取 `SKILL.md`，根下 `*.md` 同作候选（本 `README.md` 缺 frontmatter，被忽略），不支持递归发现。会话目录仅显示 `name` 与 `description`（`whenToUse`/`metadata` 不参与）；触发条件写入 `description`，折叠空白后按 500 字符截断（`catalogDescriptionMaxLength` 默认值）；`/技能名` 仅对用户消息生效。`SKILL.md` 相对路径以技能目录为基准。`LOCAL_HOSTS.md` 不入库，已在 `.gitignore` 忽略。
 
 ## 新增技能
 
@@ -38,7 +37,7 @@ metadata:
 ---
 ```
 
-正文先写硬约束，完整示例见 `subagent-dispatch/SKILL.md`。`version` 与 `updated`（YYYY-MM-DD）随内容更新；用 `scripts/<文件>` 引用脚本；非 `test_*.py` 的 `.py` 须被 `SKILL.md` 提及或被其他脚本 import，否则自检报疑似未使用脚本；含脚本的新技能须有 `test_*.py`；同步 README 列表并运行 `python tools/check_skills.py --tests`。
+正文先写硬约束，示例见 `ssh-remote-ops/SKILL.md`。`version` 与 `updated`（YYYY-MM-DD）随内容更新；用 `scripts/<文件>` 引用脚本；非 `test_*.py` 的 `.py` 须被 `SKILL.md` 提及或被其他脚本 import，否则自检报疑似未使用脚本；含脚本的新技能须有 `test_*.py`；同步 README 列表并运行 `python tools/check_skills.py --tests`。
 
 ## 自检
 
@@ -66,7 +65,7 @@ git config --unset core.hooksPath     # 停用
 
 ## 环境
 
-全库 Python 3.11+（3.9/3.10 已 EOL），语法下限由门禁保证；`--tests` 需 Pillow/numpy。依赖与授权见各 `SKILL.md`：`paper-translation` 工具链；`zotero-meta-calibrate` 授权；`ssh-remote-ops` 口令助手及平台边界；`smilei-reconnection-postprocess` 本机仓库；`subagent-dispatch` 不入库的 `LOCAL_MODELS.md`。
+全库 Python 3.11+（3.9/3.10 已 EOL），语法下限由门禁保证；`--tests` 需 Pillow/numpy。依赖与授权见各 `SKILL.md`：`paper-translation` 工具链；`zotero-meta-calibrate` 授权；`ssh-remote-ops` 口令助手及平台边界；`smilei-reconnection-postprocess` 本机仓库。
 
 ## 许可
 
